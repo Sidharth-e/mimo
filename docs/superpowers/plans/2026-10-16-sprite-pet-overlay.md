@@ -1566,6 +1566,15 @@ Expected: a pet sitting at `HOME_POINT` (bottom-centre), cycling through its idl
 
 Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
 
+Then check spec §10.2's pose table, which becomes visible for the first time in this task — Task 7 created the `activity` writers but rendered nothing, so nothing before now could show them and nothing after now revisits them:
+
+- **`thinking`** (row 8): press `Alt+Space` and ask anything. While the request is in flight the pet shows the thinking pose, not idle.
+- **`working`** (row 7): ask something that makes the assistant use a computer-controlling tool (e.g. "look at my screen"). The pet switches to the working pose **while the tool executes** and returns to thinking afterwards. If it skips straight to thinking, the `outcome` restructuring in Task 7 was not done and the pet never shows `working` at all.
+- **`waiting`** (row 6): trigger an important action so the confirmation dialog appears. The pet waits rather than idling.
+- **`error`** (row 5) **via the stop path**: while a computer-controlling action is running, press `⌃⌥S`. The pet must show the error pose rather than sitting in `working`. This is the check that §10.2 row 5's second half works — "the run errored **or was stopped**" — and the stop path has no other signal, since `stopComputerControl` writes only a bubble.
+
+The two mood poses need an actually-warm machine rather than a keypress, so check them only if this one is hot: `slump` (row 5, the hot steady state) should hold, and a hot machine should `alert` once on first sight and then not re-alert while it stays hot.
+
 Finally, verify reduced motion: System Settings → Accessibility → Display → **Reduce motion** on. Expected: the pet keeps idling (it is the one element carved out of the global kill rule) but **stays at home** — `⌃⌥F` and `⌃⌥P` no longer move it. Turn it back off.
 
 **If the pet shows a blank box**, the sheet failed to load — check `background-image` in the injected `<style>` tag and that the `.webp` is in the bundle. **If it shows one static frame**, the `step-end`/selector contract in Task 2 is wrong. **If it freezes entirely with Reduce Motion on**, the `*:not(.pet-sprite)` carve-out in `globals.css` did not apply.
@@ -1746,7 +1755,7 @@ Expected:
 - The app launches with **no panic** — in particular no `the 'overlay' window is declared in tauri.conf.json` panic, which is what a half-finished removal produces.
 - The pet idles at bottom-centre with the panel beside it.
 - Stats still update once a second (the `useSystemStats` poll is unchanged).
-- `⌃⌥P` / `⌃⌥F` / `⌃⌥D` / `⌃⌥H` all still work, and `Alt+Space` opens the assistant bar.
+- Every global shortcut still works. Verified against the registrations in `src-tauri/src/lib.rs:21-30` rather than against a remembered list — there are seven, and an earlier draft of this step named only four: `Alt+Space` (toggle assistant), `⌃⌥P` (point here), `⌃⌥F` (follow), `⌃⌥D` (go home), `⌃⌥T` (talk test), `⌃⌥H` (toggle cursor), `⌃⌥S` (stop actions), plus `⌃⇧Q` to quit. `⌃⌥S` matters most here: it is the stop path Task 7 wired to the pet's `error` pose, and retiring the overlay window must not take it out.
 - `⌃⌥H` hides the pet **and the panel together**, and pressing it again brings both back. Ruling: this is deliberate, and it is a change from today, where the overlay window's HUD stayed on screen while `⌃⌥H` hid only the pointer triangle. Once this task retires the overlay window the panel exists only inside the pet's rig, so there is no second stats surface left to stay behind — and one surface with one gate (`Pet`'s `cursorVisible` early return, Task 8) is what keeps visibility from needing a second rule kept in sync. The spec left the adjacent question open (design doc §"open questions": "whether the pet hides when the assistant window is hidden"), so the behaviour is stated here as verified rather than left to be discovered. Confirm both come back, and that `Alt+Space` — which forces `cursorVisible` true in `store.ts` — also brings the panel back rather than leaving it stranded.
 - Clicking through to the app underneath still works.
 
