@@ -105,8 +105,18 @@ export function Pet() {
   const panelVisible = mode === "docked";
   // Heuristic, not a computed fit: the rig's right edge sits 72px past the anchor and the
   // panel needs `w-[240px]` plus `ml-3`'s 12px, so its right edge lands at `0.6W + 324px`
-  // and fits while the window is at least 810px wide. Flip at 600 grid (60% of the width)
-  // leaves headroom at the 1440px display this was tuned against, and nothing below ~810px.
+  // and fits while the window is at least 810px wide. That is the *right* branch's
+  // condition; the left branch is looser (it needs `W ≥ 540`), so 810 covers both. The
+  // width in question is the primary monitor's, since `fit_to_primary_monitor` sizes the
+  // window to the display and `tauri.conf.json` marks it `resizable: false`.
+  // **The flip cannot fire today, which is worth knowing rather than discovering.** The
+  // panel is visible only in `docked`, and `resolveLocomotion` sends every mode that is not
+  // pinned-with-pointer or following-with-reading to `home` *without consulting the
+  // pointer* — so `target` is always `HOME_POINT` (500, 950) whenever this line runs, and
+  // `500 > 600` is false. It stays because spec §11 phase 3 asks for it and phase 5's
+  // wander is where it comes alive; the one reachable case now is a `⌃⌥D` return from the
+  // far right, where `target` jumps home while the rig is still mid-transition, mounting
+  // the panel on the right of a pet that is briefly still near the edge.
   const panelOnLeft = target.x > 600;
 
   return (
@@ -165,10 +175,13 @@ export function Pet() {
           if (choice.oneShot) setSpent(choice.name);
         }}
       />
-      {/* `Hud`'s root is `flex size-full`, so it takes its width from this wrapper. The
-          rig's `pointer-events-none` is inherited, so the panel is display-only — which is
-          what spec §9 requires of the fullscreen stage, and costs nothing now that Step 1
-          removed `Hud`'s drag handler, its only interactive affordance. */}
+      {/* `Hud`'s root is `flex size-full`, so it takes its width from this wrapper — and only
+          the `w-[240px]` half is load-bearing, since the wrapper's height is auto and the
+          panel is content-height. The rig's `pointer-events-none` is inherited, so the panel
+          is display-only: no drag, and `Metric`'s `title` tooltip is unreachable too. That is
+          what spec §9 requires of the fullscreen stage, and it costs nothing Step 1 had not
+          already removed — the drag handler was `Hud`'s only event handler, so the tooltip is
+          the sole capability lost that was not leaving anyway. */}
       {panelVisible ? (
         <div
           className={`absolute top-1/2 w-[240px] -translate-y-1/2 ${
