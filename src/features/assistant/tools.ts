@@ -437,6 +437,12 @@ export async function runTool(
     useAssistantStore.getState().setActivity("thinking");
     return outcome;
   } catch (error) {
+    // Deliberate rather than inherited: this catch *returns* an error result instead of
+    // throwing, so the agent loop carries on with another model round-trip. The pet
+    // shows the error pose there anyway, because a tool that did not execute is the
+    // honest reading of §10.2 row 1's "a tool is executing" — and it is self-healing,
+    // since the next tool or the run's terminal write overwrites it. Bounded by design,
+    // not stuck.
     useAssistantStore.getState().setActivity("error");
     const message = error instanceof Error ? error.message : String(error);
     return { result: `error: ${message}` };

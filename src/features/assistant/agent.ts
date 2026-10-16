@@ -23,7 +23,12 @@ let activeAbortController: AbortController | null = null;
 
 export function stopActiveAgentRun() {
   activeAbortController?.abort();
-  activeAbortController = null;
+  // Deliberately not cleared here: the run's own `finally` releases the controller, and
+  // the write of the run's terminal state sits behind an `activeAbortController ===
+  // controller` guard. Nulling the field would make that guard false for the run being
+  // stopped, so the stop path would never write `"error"` and the pet would hold its last
+  // pose. Aborting an already-aborted controller is a no-op, so nothing is lost by
+  // leaving the identity in place.
 }
 
 async function chat(model: string, messages: ChatMessage[], signal: AbortSignal) {
@@ -116,9 +121,12 @@ export async function askAssistant(prompt: string): Promise<string> {
   } finally {
     if (activeAbortController === controller) {
       activeAbortController = null;
-      // `controller.signal.aborted` covers all five in-loop "Stopped" returns and the
-      // abort-throw; `failed` adds the network throw. The guard matters: line 44 aborts
-      // a superseded run, whose `finally` must not overwrite the run that replaced it.
+      // `controller.signal.aborted` covers all four in-loop "Stopped" returns and the
+      // catch's abort-throw; `failed` adds the network throw. The guard matters because
+      // the top of `askAssistant` aborts a superseded run, whose `finally` must not
+      // overwrite the run that replaced it — and `stopActiveAgentRun` must NOT clear the
+      // controller, or the guard would be false for the *stopped* run too and this write
+      // would never happen at all.
       useAssistantStore
         .getState()
         .setActivity(controller.signal.aborted || failed ? "error" : "idle");
