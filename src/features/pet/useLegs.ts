@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 import type { GridPoint } from "../../lib/schemas";
 import { facingFor, legDurationMs } from "./presence";
 
@@ -11,19 +11,36 @@ export type Legs = {
 };
 
 /**
+ * One leg: the walk the pet is on, and everything about it that outlives a render.
+ */
+type Leg = {
+  /**
+   * The `target` prop this leg was computed for. It does two jobs: it is the leg-change detector
+   * (a new prop target against it is a new leg), and it is the anchor the *next* leg measures
+   * from — unless a cancel moved the pet off it, which is what `frozen` holds.
+   */
+  armedFor: GridPoint;
+  durationMs: number;
+  facesLeft: boolean;
+  travelling: boolean;
+  /** The preference this leg was computed under, so a mid-leg flip re-derives it. */
+  reduced: boolean;
+};
+
+/**
  * The pet's walk, as a leg rather than a render flag (spec §5).
  *
- * The thing this replaces compared `target` against the previous target, and the previous
- * target was written by a post-render effect — so "travelling" was true for exactly one render
- * per target change. Under a continuously moving pointer that is one frame of `run` followed by
- * a glide with `idle` on, and a wander target would make a multi-second cross-screen slide look
+ * The thing this replaces compared `target` against the previous target, and the previous target
+ * was written by a post-render effect — so "travelling" was true for exactly one render per
+ * target change. Under a continuously moving pointer that is one frame of `run` followed by a
+ * glide with `idle` on, and a wander target would make a multi-second cross-screen slide look
  * like this: an idle pet sliding across the desktop. A leg is a **timer** instead: the pet is
  * travelling from the instant its target changes until the walk it started has had time to
  * finish, and the duration comes from the distance at one speed (`PET_SPEED_PX_PER_S`).
  *
- * `target` is the target the rig should move to — the frozen point after a `cancel()`, the
- * given target otherwise. Everything else about where the pet *should* be (presence, wander,
- * the exit) belongs to the caller: this hook only knows about legs.
+ * `target` is the target the rig should move to — the frozen point after a `cancel()`, the given
+ * target otherwise. Everything else about where the pet *should* be (presence, wander, the exit)
+ * belongs to the caller: this hook only knows about legs.
  */
 export function useLegs(
   target: GridPoint,
@@ -31,135 +48,104 @@ export function useLegs(
 ): Legs {
   const { reducedMotion, measure } = opts;
 
-  const [travelling, setTravelling] = useState(false);
-  const [durationMs, setDurationMs] = useState(0);
-  const [facesLeft, setFacesLeft] = useState(false);
+  const [leg, setLeg] = useState<Leg>(() => ({
+    armedFor: target,
+    durationMs: 0,
+    facesLeft: false,
+    travelling: false,
+    reduced: reducedMotion,
+  }));
   const [frozen, setFrozen] = useState<GridPoint | null>(null);
 
-  // `previousTarget` is the previous target, updated on every target change — deliberately not
-  // a "last settled position". Under a settled-position rule a continuously moving pointer
-  // means the arrival timer is always still in the future, so the anchor never advances, the
-  // measured distance grows without bound and every duration pins at `MAX_LEG_MS`: a pet
-  // trailing seconds behind the cursor, which is the opposite of what a leg is for (spec §5.2).
-  // `previousFacing` carries the mirror across a leg so a jitter cannot strobe it.
-  // Refs, not state: both are read by the next leg and rendered by nobody, so advancing them
-  // must not cost a render. They are written only in effects, which run once per commit rather
-  // than once per render call, so a render React discards cannot move the anchor.
-  const previousTarget = useRef(target);
-  const previousFacing = useRef(false);
-  const legTimer = useRef<number | null>(null);
-
-  // Read here, in the render, and *not* in the layout effect that arms the leg: the leg's whole
-  // path — this read, the arithmetic, the timer, the state writes — must contain no layout read
-  // between the commit that writes `--x` and the flush that writes its duration. A
-  // style-committing read inside that window (`getBoundingClientRect()` is the one that measured
-  // badly) settles the new position at the *previous* leg's duration, and a running transition
-  // does not retarget when `transition-duration` changes — so on the first leg, whose `durationMs`
-  // is still 0, the pet teleports to its target and then holds the run pose for the whole leg, and
-  // on every later one it runs at its predecessor's speed. That is §5.1, the bug this task exists
-  // to remove. `window.innerWidth` measured inert in that window in Chrome, but it is on the
-  // canonical forced-layout lists and the engine that ships here is WebKit, which a headless run
-  // cannot measure; hoisted, the read cannot be in the window whichever engine is right.
-  // Read at the moment the leg is computed, not passed down as a prop: the window is sized to the
-  // primary monitor and `tauri.conf.json` marks it `resizable: false`, so it is stable for the
-  // life of a leg and a resize is picked up by the next one.
+  // Read in the render, which is also where the leg that uses it is derived. Both halves of that
+  // matter. A leg's position and its duration have to reach the DOM in the *same* commit: if they
+  // land in two — a duration held in state and written from an effect, with a commit between the
+  // two — then a style-committing read (`getBoundingClientRect()`, `getComputedStyle`) inside
+  // that gap settles the new position at the *previous* leg's duration, and a running transition
+  // does not retarget when `transition-duration` changes. On the first leg, whose `durationMs` is
+  // 0, that is a teleport to the target with the run pose held for the whole leg; on later ones,
+  // a leg run at its predecessor's speed. Measured in headless Chrome on the same writes: with a
+  // `getBoundingClientRect()` between them the box jumped with no transition at all; with no read
+  // between them, or with only a `window.innerWidth` read, it animated at the new duration.
+  // Deriving the leg here removes the gap rather than the read, so no read of any kind — this one
+  // included, whatever an engine makes of it, and in whichever engine — can land inside it. A read
+  // here can still force a style resolution, but it is a read *before* the commit: what it settles
+  // is the previous commit's state, and by induction that state is whole too, down to the mount,
+  // which has no leg at all. (`window.innerWidth` is on the canonical forced-layout lists, and the
+  // engine that ships here is WebKit, which a headless run cannot measure; the argument does not
+  // have to be settled, because there is no gap for it to be read in.)
+  // The window is sized to the primary monitor and `tauri.conf.json` marks it `resizable: false`,
+  // so this read is stable for the life of a leg; a resize is picked up by the next one.
   const windowWidth = window.innerWidth;
 
-  // A layout effect, not a passive one, so the duration reaches the DOM in the same paint as the
-  // position it times — with nothing read in here that could settle that paint early (above).
-  // Effects run per **commit**, so "the render where the target changed" is really "the commit
-  // where the target changed"; the values still land before the paint that starts the leg.
-  //
-  // Deliberately no cleanup here. The pending timer is cleared below, and a cleanup would also run
-  // for a reason that is not a new leg — `reducedMotion` flipping mid-leg — leaving `travelling`
-  // true with nothing left to clear it. The unmount clear is its own effect; on StrictMode's mount
-  // remount this body runs twice and the second pass takes the same branch, so nothing is armed
-  // twice.
-  useLayoutEffect(() => {
-    const from = previousTarget.current;
-    previousTarget.current = target;
-    const changed = from.x !== target.x || from.y !== target.y;
-
-    // Two things end a leg: a new target, or the preference arriving mid-leg. Both unwind the
-    // same way, so the one case with neither — an unchanged target on an unchanged preference,
-    // which is every render of a standing pet — leaves before touching anything.
-    if (!changed && !reducedMotion) return;
-
-    // A leg in flight is simply replaced: the browser restarts the transition from the value it
-    // has actually computed, so CSS needs no help being interrupted (spec §5.2).
-    if (legTimer.current !== null) {
-      window.clearTimeout(legTimer.current);
-      legTimer.current = null;
-    }
-
-    // Facing and the freeze follow the *target*, so only a target change moves them. A preference
-    // flip alone must not drop the frozen point a cancel just re-anchored.
-    if (changed) {
-      const nextFacing = facingFor(from, target, previousFacing.current);
-      previousFacing.current = nextFacing;
-      setFacesLeft(nextFacing);
-      setFrozen(null);
-    }
-
-    if (reducedMotion) {
-      // §7.4: a reduced-motion user's pet never walks. It jumps — no timer, `travelling` false,
-      // and `durationMs` 0 so the rig's own style agrees with `globals.css`'s forced
-      // `transition: none`. `facesLeft` above is still computed: the mirror is not motion.
-      // This branch is reached on a preference flip with the target unchanged, and it has to be:
-      // the alternative is a leg left in flight, whose pet `transition: none` has already snapped
-      // to its target — standing still, holding `run`, for up to the rest of the leg.
-      setDurationMs(0);
-      setTravelling(false);
-      return;
-    }
-
+  // The leg is derived during the render — React's "adjusting state when a prop changes" pattern —
+  // which is what puts the position, the duration, the pose and the facing in one commit. React
+  // re-renders this component immediately, before committing anything, and the guard falls false
+  // on that second pass, so it cannot loop. Nothing here reads the DOM, so the second pass costs
+  // one render and no style resolution.
+  if (leg.armedFor.x !== target.x || leg.armedFor.y !== target.y) {
+    // `frozen` outranks the last target: after a cancel the pet never reached it, so the walk
+    // that is starting now has to measure from where it actually stands. This is the whole of
+    // §4.4's re-anchor — the frozen point and the anchor are the same value.
+    const from = frozen ?? leg.armedFor;
     const ms = legDurationMs(from, target, windowWidth);
-    setDurationMs(ms);
-    setTravelling(true);
-    // The only timer this hook owns, so the only one that can go stale: it is cleared by the
-    // next leg, by a cancel, and on unmount. A timer that has already fired cannot outlive the
-    // leg that armed it — its callback nulls the ref it was stored in on the way out.
-    legTimer.current = window.setTimeout(() => {
-      legTimer.current = null;
-      setTravelling(false);
-    }, ms);
-  }, [target.x, target.y, reducedMotion]);
+    setLeg({
+      armedFor: target,
+      // §7.4: a reduced-motion user's pet never walks. It jumps — `durationMs` 0, `travelling`
+      // false, no timer. `facesLeft` is still computed: the mirror is not motion.
+      durationMs: reducedMotion ? 0 : ms,
+      facesLeft: facingFor(from, target, leg.facesLeft),
+      travelling: !reducedMotion,
+      reduced: reducedMotion,
+    });
+    // A leg consumes the freeze. It is cleared here rather than in the effect that arms the timer
+    // so that the target the rig moves to and the anchor the next leg measures from become true
+    // in the same commit.
+    setFrozen(null);
+  } else if (leg.reduced !== reducedMotion) {
+    // The preference moved with the target at rest — a mid-leg flip, which `mode`'s pin to
+    // `docked` makes reachable (a docked pet's target is home, so nothing about it changes when
+    // the preference does). The leg has to end here: `globals.css` has already snapped the pet to
+    // its target with `transition: none`, and leaving the timer armed would hold `run` on a pet
+    // that is standing still until it fired, up to `MAX_LEG_MS` later.
+    setLeg({ ...leg, durationMs: 0, travelling: false, reduced: reducedMotion });
+  }
 
-  useEffect(() => {
-    return () => {
-      if (legTimer.current !== null) {
-        window.clearTimeout(legTimer.current);
-        legTimer.current = null;
-      }
-    };
-  }, []);
+  // The leg's timer, and the hook's only one. The effect that armed it owns it, so React clears
+  // it on the commit that changes the leg — a new target, a cancel, the preference — and on
+  // unmount, with no ref to keep in step. A callback that has already fired cannot outlive its
+  // leg: the next commit's cleanup clears a fired id harmlessly, and the update below bails out
+  // if the leg has moved on. `durationMs` is never 0 while `travelling` is true, so no leg is
+  // armed with an instant timer.
+  useLayoutEffect(() => {
+    if (!leg.travelling) return;
+    const id = window.setTimeout(() => {
+      setLeg((l) => (l.travelling ? { ...l, travelling: false } : l));
+    }, leg.durationMs);
+    return () => window.clearTimeout(id);
+  }, [leg]);
 
   /**
    * Stop where the pet stands, and make the next leg start from the truth (spec §4.4).
    *
-   * Called when presence leaves `roaming` while a leg is in flight — a tool starts running, or
-   * a confirmation arrives, mid-walk. Dropping the target alone would leave the pet gliding
-   * with the `working` pose on, so the leg ends here instead. That needs the one DOM read in
-   * this design: `previousTarget` is the last *target*, which after a cancel is somewhere the
-   * pet never reached, and the next leg would walk from it at the wrong speed — and, on a
-   * reversal, in the wrong direction. One synchronous read at a rare event, and no position
-   * tracking anywhere else.
+   * Called when presence leaves `roaming` while a leg is in flight — a tool starts running, or a
+   * confirmation arrives, mid-walk. Dropping the target alone would leave the pet gliding with
+   * the `working` pose on, so the leg ends here instead. That needs the one DOM read in this
+   * design: `armedFor` is the last *target*, which after a cancel is somewhere the pet never
+   * reached, and the next leg would walk from it at the wrong speed — and, on a reversal, in the
+   * wrong direction. One synchronous read at a rare event, and no position tracking anywhere
+   * else. `armedFor` is deliberately left alone: it stays the target the leg was walking to, so
+   * the render guard does not read the freeze as a new leg and walk the pet on to it.
    *
-   * A `null` from `measure` (no rig mounted, no layout) is a no-op rather than a throw: there
-   * is nothing to re-anchor to, and a `NaN` in the anchor would poison every later leg.
+   * A `null` from `measure` (no rig mounted, no layout) is a no-op rather than a throw: there is
+   * nothing to re-anchor to, and a `NaN` in the anchor would poison every later leg.
    */
   const cancel = useCallback(() => {
     const p = measure();
     if (!p) return;
-
-    if (legTimer.current !== null) {
-      window.clearTimeout(legTimer.current);
-      legTimer.current = null;
-    }
-    previousTarget.current = p;
-    setTravelling(false);
+    setLeg((l) => ({ ...l, travelling: false }));
     setFrozen(p);
   }, [measure]);
 
-  return { travelling, durationMs, facesLeft, target: frozen ?? target, cancel };
+  return { travelling: leg.travelling, durationMs: leg.durationMs, facesLeft: leg.facesLeft, target: frozen ?? target, cancel };
 }
