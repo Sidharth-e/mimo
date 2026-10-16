@@ -318,13 +318,36 @@ export function Pet() {
     });
   }, [talking, activity, tone]);
 
-  // The remember-half of `halted`: while presence is anything else, this holds the target the
-  // pet is being sent to, so the render that goes hot reuses it rather than generating a new one
-  // (§4.3). A ref rather than state, because nothing renders *from* it — `resolveLegTarget` reads
-  // it on the transition and on no other render.
+  // The remember-half of `halted`: while presence is anything else **and the pet is present**,
+  // this holds the last target the pet was sent to under a non-`halted` presence, so the render
+  // that goes hot reuses it rather than generating a new one (§4.3). A ref rather than state,
+  // because nothing renders *from* it — `resolveLegTarget` reads it on the transition and on no
+  // other render.
+  //
+  // **`phase === "in"` narrows it from "the pet's target" to "the pet's target while it is here",
+  // and that is load-bearing, not tidiness.** This ref is a *presence* target; `legTarget` is a
+  // *phase* target for the whole of `leaving` and the first frame of `arriving`, where it is the
+  // exit point — a coordinate deliberately outside 0-1000. Written ungated, the exit point comes
+  // straight back out of the `halted` row above on whatever render goes hot next, and the failing
+  // path is ordinary: the user moves the mouse and the pet sets off for the edge (`aside` →
+  // `leaving`, with `cursorVisible` still true, which is why the hot row can still win afterwards),
+  // and the machine goes hot mid-run — a build or a test suite starting, which is when it does.
+  // `halted` makes `wantVisible` true, so the failsafe sends the phase to `arriving`; frame 1
+  // continues the run to the edge, and frame 2's presence target resolves through the `halted` row
+  // to this ref, which is the exit point. The pet then stands clamped at the window edge, half on
+  // screen, for as long as the tone is hot — instead of coming in and slumping, which is the whole
+  // of §4.3. With the gate the same render resolves to the last in-range point and the pet walks
+  // in.
+  //
+  // It also makes the file's two refs obey one rule instead of two: `anchor` above already freezes
+  // on `phase === "in"`, and both now hold the last in-range point rather than the leg's live
+  // target. Do not widen this back to the faithful-looking mirror of `legTarget`; `phase` is in
+  // the dependency list for the return trip — the render `arriving` → `in` re-runs this effect, so
+  // the ref picks the presence target back up on that render's commit rather than waiting for the
+  // next presence change.
   useEffect(() => {
-    if (presence !== "halted") previousTarget.current = legTarget;
-  }, [presence, legTarget]);
+    if (presence !== "halted" && phase === "in") previousTarget.current = legTarget;
+  }, [presence, phase, legTarget]);
 
   // Leaving `roaming` ends a leg in flight where it stands (§4.4) — when the leave is one of the
   // rows that says so, which is `freezesLeg`'s whole job. The hot case is the reason this exists:
