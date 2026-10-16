@@ -1250,6 +1250,12 @@ In `src/features/assistant/tools.ts`, `runTool` is the single funnel every tool 
     useAssistantStore.getState().setActivity("thinking");
     return outcome;
   } catch (error) {
+    // Deliberate rather than inherited: this catch *returns* an error result instead of
+    // throwing, so the agent loop carries on with another model round-trip. The pet
+    // shows the error pose there anyway, because a tool that did not execute is the
+    // honest reading of §10.2 row 1's "a tool is executing" — and it is self-healing,
+    // since the next tool or the run's terminal write overwrites it. Bounded by design,
+    // not stuck.
     useAssistantStore.getState().setActivity("error");
     const message = error instanceof Error ? error.message : String(error);
     return { result: `error: ${message}` };
@@ -1264,7 +1270,7 @@ Three details are load-bearing and each is easy to get wrong:
 
 `"thinking"` rather than `"idle"` for the resting state is deliberate: control returns to the agent loop, which is about to make another model request, and that round-trip is seconds long — idling here would pose the pet idle for the whole of it while the assistant is visibly working. `agent.ts` owns the terminal state (below), so a tool on the final round still ends at `"idle"`.
 
-In `src/features/assistant/agent.ts`, `askAssistant` is the single funnel every run passes through, so it owns the terminal state. Set `"thinking"` once before the round loop, and derive the terminal value in the existing `finally` from a `failed` flag rather than assigning at each exit — the run returns the literal `"Stopped"` from five sites inside the loop (lines 61, 66, 87, 91, 107) and from the abort branch of its catch (106-108), and a per-site assignment would be seven copies of one fact:
+In `src/features/assistant/agent.ts`, `askAssistant` is the single funnel every run passes through, so it owns the terminal state. Set `"thinking"` once before the round loop, and derive the terminal value in the existing `finally` from a `failed` flag rather than assigning at each exit. The run has four `if (controller.signal.aborted) return "Stopped";` checks inside the loop, the same return in its `catch`'s abort branch, and the catch's `throw` for a network error: six terminal paths that one expression covers and per-site assignment would copy six times. (Deliberately no line numbers — this task's own edits shift every line below them, which is how an earlier draft of this prose put a wrong count into the shipped comment.):
 
 ```ts
 let failed = false;
@@ -1278,6 +1284,12 @@ let failed = false;
   } finally {
     if (activeAbortController === controller) {
       activeAbortController = null;
+      // `controller.signal.aborted` covers all four in-loop "Stopped" returns and the
+      // catch's abort-throw; `failed` adds the network throw. The guard matters because
+      // the top of `askAssistant` aborts a superseded run, whose `finally` must not
+      // overwrite the run that replaced it — and `stopActiveAgentRun` must NOT clear the
+      // controller, or the guard would be false for the *stopped* run too and this write
+      // would never happen at all.
       useAssistantStore
         .getState()
         .setActivity(controller.signal.aborted || failed ? "error" : "idle");
@@ -1285,7 +1297,9 @@ let failed = false;
   }
 ```
 
-`controller.signal.aborted` is true for every one of those five in-loop returns *and* for the abort-throw, while `failed` adds the network throw — so the expression covers all seven terminal paths, and normal completion falls through to `"idle"`. Keeping the assignment **inside** the existing `activeAbortController === controller` guard is load-bearing: line 44 aborts the previous run when a new request arrives, so without the guard a superseded run's `finally` would overwrite the state of the run that replaced it.
+`controller.signal.aborted` is true for every one of those five aborted exits *and* for the abort-throw, while `failed` adds the network throw — so the expression covers all seven terminal paths, and normal completion falls through to `"idle"`.
+
+**`stopActiveAgentRun` must not clear the controller, and as written today it does.** The function is `activeAbortController?.abort(); activeAbortController = null;` — and that second line silently defeats this whole derivation. The guard asks "am I still the current run?", and a *stop* is not a supersede: nulling the field makes the guard false for the very run that was stopped, so its `finally` skips the write entirely, `activity` is left at whatever the run last set (`"thinking"`, normally), and §10.2 row 5's "**or was stopped**" half never produces `"error"` at all. The pet then holds a working pose indefinitely until some later run happens to overwrite it — the same stuck-pose failure this plan calls out for the denial path two steps above. Delete the `activeAbortController = null;` line: the run's own `finally` already releases it, and a later `abort()` on an already-aborted controller is a no-op. Only the supersede path at the top of `askAssistant` needs the guard, because only there does a *different* controller take over. Keeping the assignment **inside** that guard is still load-bearing — without it a superseded run's `finally` would overwrite the state of the run that replaced it.
 
 Spec §10.2 row 5 needs this. "The run errored **or was stopped**" is a single condition whose signal is this field, and the stop path has no other way to reach it — `stopComputerControl` (`store.ts:120-134`) writes only `bubble: "Stopped"`, and §10.2 forecloses reading that, calling bubble-sniffing "the wrong foundation".
 
