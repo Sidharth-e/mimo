@@ -1205,6 +1205,7 @@ First visible milestone (spec §11 phase 1): a pet at a fixed point in the stage
 - Produces:
   - `PetSprite({ pet, animation, flip }: { pet: PetManifest; animation: string; flip: boolean })` — falls back to `IDLE_FALLBACK` when the pet does not declare `animation`
   - `usePetStylesheet(pet, spritesheetUrl): void` — injects the generated CSS into the document once
+  - `usePrefersReducedMotion(): boolean` — from `src/features/pet/useReducedMotion.ts`; the pet's own reduced-motion read, since the global kill rule is a scoped exception for this element (spec §10.5)
   - `Pet()` — the rig: sprite + panel
 
 **Testing note:** this is the first task with a component. Rather than add `jsdom` and a component-testing stack for one element, the fallback rule (the interesting logic) is already covered by `animationAt` in Task 1, and the rig's arithmetic by Task 5. So the test here is the **fallback-at-the-boundary** case in `PetSprite`'s own resolver — added to `manifest.test.ts` as one more case, not a new stack:
@@ -1394,7 +1395,11 @@ export function Pet() {
 
   if (!cursorVisible) return null;
 
-  const name = choice.name === "run" ? (facesLeft ? "runLeft" : "runRight") : choice.name;
+  // Spec §8.3's two flip rules compose: the container is mirrored when the pet faces
+  // left (rule 1), and the row played is therefore the *opposite* direction's (rule 2).
+  // Mirroring `runRight` is what makes the pet run leftward. Pairing `runLeft` with
+  // the mirror would flip it back around and the pet would moonwalk.
+  const name = choice.name === "run" ? (facesLeft ? "runRight" : "runLeft") : choice.name;
 
   return (
     <div
@@ -1426,7 +1431,7 @@ Run: `pnpm test`
 Expected: PASS.
 
 Run: `pnpm tauri dev`
-Expected: a pet sitting at `HOME_POINT` (bottom-centre), cycling through its idle row — visibly breathing/looping, not a frozen frame. Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse, switching to `runRight` while moving right and `runLeft` while moving left, and mirroring when it faces left.
+Expected: a pet sitting at `HOME_POINT` (bottom-centre), cycling through its idle row — visibly breathing/looping, not a frozen frame. Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse and **faces the way it is going** — moving left, its legs must run leftward, not rightward, and its body must lead with the left side. This is the pairing most likely to look wrong while still animating: the sprite is mirrored by the container and the row is the opposite direction's, so the two only cancel out if both are applied. If the pet appears to moonwalk — gliding left while its legs run right — they are inverted. Confirm it also mirrors while idling and greeting, so every pose faces the travel direction.
 
 Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
 
