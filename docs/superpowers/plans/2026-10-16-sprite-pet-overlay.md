@@ -1002,6 +1002,44 @@ describe("the priority ladder", () => {
   it("lets talking outrank travelling", () => {
     expect(resolvePetAnimation({ ...calm, travelling: true, talking: true }).name).toBe("greet");
   });
+
+  it("waits rather than greets when a confirmation and an answer coincide", () => {
+    expect(resolvePetAnimation({ ...calm, hasPending: true, talking: true }).name).toBe("waiting");
+  });
+
+  it("greets rather than slumping when an answer and an error coincide", () => {
+    expect(resolvePetAnimation({ ...calm, talking: true, activity: "error" }).name).toBe("greet");
+  });
+
+  it("slumps on an error even while the machine is hot, and as a one-shot", () => {
+    // The error branch sits above the hot branch, so for the same `slump` name the two
+    // are distinguishable only by `oneShot` — which is exactly the bit the caller's
+    // suppress gate reads to tell an entrance from a steady state.
+    expect(resolvePetAnimation({ ...calm, activity: "error", tone: "hot" })).toEqual({
+      name: "slump", oneShot: true,
+    });
+  });
+
+  it("alerts rather than runs on a warn edge while travelling", () => {
+    expect(
+      resolvePetAnimation({ ...calm, tone: "warn", previousTone: "ok", travelling: true }),
+    ).toEqual({ name: "alert", oneShot: true });
+  });
+
+  it("runs while travelling on a warn machine that is not on a rising edge", () => {
+    // Spec §10.2 row 7's "else idle" is shorthand for the drop-through, not a bar on
+    // roaming: §10.3 makes row 7 an entrance that falls through to the rungs below it,
+    // and §10.4 names *hot* — not warn — as the tone that stops the pet roaming.
+    expect(
+      resolvePetAnimation({ ...calm, tone: "warn", previousTone: "warn", travelling: true }).name,
+    ).toBe("run");
+  });
+
+  it("treats a missing previous tone as a rising edge, so a machine already warm alerts once", () => {
+    expect(resolvePetAnimation({ ...calm, tone: "warn", previousTone: null })).toEqual({
+      name: "alert", oneShot: true,
+    });
+  });
 });
 
 describe("one-shots fall through once they have played", () => {
@@ -1028,6 +1066,23 @@ describe("one-shots fall through once they have played", () => {
     const input = { ...calm, tone: "hot" as const, suppress: "slump" };
     expect(resolvePetAnimation(input).name).toBe("slump");
   });
+
+  it("does not replay a spent error slump, settling into idle", () => {
+    const input = { ...calm, activity: "error" as const, suppress: "slump" };
+    expect(resolvePetAnimation(input).name).toBe("idle");
+  });
+
+  it("flags the error slump as an entrance and the hot slump as a steady state", () => {
+    // Same animation, different reason: spec §10.3 names states 4, 5 and 7 as the
+    // entrances, and row 6 is not among them.
+    expect(resolvePetAnimation({ ...calm, activity: "error" }).oneShot).toBe(true);
+    expect(resolvePetAnimation({ ...calm, tone: "hot" }).oneShot).toBe(false);
+  });
+
+  it("cannot suppress the hot slump, which is not an entrance", () => {
+    const input = { ...calm, tone: "hot" as const, suppress: "slump" };
+    expect(resolvePetAnimation(input).oneShot).toBe(false);
+  });
 });
 ```
 
@@ -1048,6 +1103,11 @@ export type PetInput = {
   hasPending: boolean;
   talking: boolean;
   tone: Tone;
+  /**
+   * `null` means no previous reading, which counts as a rising edge: a machine that is
+   * already warm when the pet first appears alerts once, because nothing has
+   * acknowledged it yet.
+   */
   previousTone: Tone | null;
   travelling: boolean;
   /** A one-shot that has already played and must not replay. */
@@ -1410,10 +1470,23 @@ export function Pet() {
     previousTone.current = tone;
   }, [target.x, target.y, tone]);
 
-  // Once the ladder leaves a one-shot behind, the slot is free for the next one.
+  // `spent` holds a one-shot that has already played, and it clears when that
+  // one-shot's *trigger* falls — NOT when the ladder falls through, because the
+  // ladder falls through precisely *because* of the suppression. Clearing on the
+  // fall-through restarts the animation and replays the one-shot for as long as
+  // the trigger holds: greet would re-run about three times across `talking`'s
+  // 3000ms instead of once, and a persistent `activity === "error"` would stutter
+  // slump every 2440ms — the exact failure `suppress` exists to prevent (spec §10.3).
+  // Returning `prev` unchanged while the trigger is still live is also what stops
+  // this effect from re-running itself.
   useEffect(() => {
-    if (!choice.oneShot) setSpent(null);
-  }, [choice.oneShot]);
+    setSpent((prev) => {
+      if (prev === "greet" && talking) return prev;
+      if (prev === "slump" && activity === "error") return prev;
+      if (prev === "alert" && tone === "warn") return prev;
+      return null;
+    });
+  }, [talking, activity, tone]);
 
   if (!cursorVisible) return null;
 
