@@ -49,49 +49,71 @@ export function useLegs(
   const previousFacing = useRef(false);
   const legTimer = useRef<number | null>(null);
 
-  // A layout effect, not a passive one. The duration has to be in the DOM in the same paint as
-  // the position it times: a passive effect would let the browser commit the new `--x` with the
-  // *previous* leg's `transitionDuration` still on the element — 0 on the first leg — and the
-  // pet would teleport to its new position and then stand there holding the run pose. Effects
-  // run per **commit**, so "the render where the target changed" is really "the commit where
-  // the target changed"; the values still reach the DOM before the paint that starts the leg.
+  // Read here, in the render, and *not* in the layout effect that arms the leg: the leg's whole
+  // path — this read, the arithmetic, the timer, the state writes — must contain no layout read
+  // between the commit that writes `--x` and the flush that writes its duration. A
+  // style-committing read inside that window (`getBoundingClientRect()` is the one that measured
+  // badly) settles the new position at the *previous* leg's duration, and a running transition
+  // does not retarget when `transition-duration` changes — so on the first leg, whose `durationMs`
+  // is still 0, the pet teleports to its target and then holds the run pose for the whole leg, and
+  // on every later one it runs at its predecessor's speed. That is §5.1, the bug this task exists
+  // to remove. `window.innerWidth` measured inert in that window in Chrome, but it is on the
+  // canonical forced-layout lists and the engine that ships here is WebKit, which a headless run
+  // cannot measure; hoisted, the read cannot be in the window whichever engine is right.
+  // Read at the moment the leg is computed, not passed down as a prop: the window is sized to the
+  // primary monitor and `tauri.conf.json` marks it `resizable: false`, so it is stable for the
+  // life of a leg and a resize is picked up by the next one.
+  const windowWidth = window.innerWidth;
+
+  // A layout effect, not a passive one, so the duration reaches the DOM in the same paint as the
+  // position it times — with nothing read in here that could settle that paint early (above).
+  // Effects run per **commit**, so "the render where the target changed" is really "the commit
+  // where the target changed"; the values still land before the paint that starts the leg.
   //
-  // Deliberately no cleanup here. The pending timer is cleared by a new leg below, and a
-  // cleanup would also run for a reason that is not a new leg — `reducedMotion` flipping
-  // mid-leg — leaving `travelling` true with nothing left to clear it. The unmount clear is its
-  // own effect; on StrictMode's mount remount this body runs twice and the second pass sees
-  // `from === target` and returns, so nothing is ever armed twice.
+  // Deliberately no cleanup here. The pending timer is cleared below, and a cleanup would also run
+  // for a reason that is not a new leg — `reducedMotion` flipping mid-leg — leaving `travelling`
+  // true with nothing left to clear it. The unmount clear is its own effect; on StrictMode's mount
+  // remount this body runs twice and the second pass takes the same branch, so nothing is armed
+  // twice.
   useLayoutEffect(() => {
     const from = previousTarget.current;
     previousTarget.current = target;
-    if (from.x === target.x && from.y === target.y) return;
+    const changed = from.x !== target.x || from.y !== target.y;
 
-    // A leg in flight is simply replaced: the browser restarts the transition from the value
-    // it has actually computed, so CSS needs no help being interrupted (spec §5.2).
+    // Two things end a leg: a new target, or the preference arriving mid-leg. Both unwind the
+    // same way, so the one case with neither — an unchanged target on an unchanged preference,
+    // which is every render of a standing pet — leaves before touching anything.
+    if (!changed && !reducedMotion) return;
+
+    // A leg in flight is simply replaced: the browser restarts the transition from the value it
+    // has actually computed, so CSS needs no help being interrupted (spec §5.2).
     if (legTimer.current !== null) {
       window.clearTimeout(legTimer.current);
       legTimer.current = null;
     }
 
-    const nextFacing = facingFor(from, target, previousFacing.current);
-    previousFacing.current = nextFacing;
-    setFacesLeft(nextFacing);
-    setFrozen(null);
-
-    // Read at the moment the leg is computed, not passed down as a prop. The window is sized
-    // to the primary monitor and `tauri.conf.json` marks it `resizable: false`, so it is stable
-    // for the life of a leg; a resize is picked up by the next one.
-    const ms = legDurationMs(from, target, window.innerWidth);
+    // Facing and the freeze follow the *target*, so only a target change moves them. A preference
+    // flip alone must not drop the frozen point a cancel just re-anchored.
+    if (changed) {
+      const nextFacing = facingFor(from, target, previousFacing.current);
+      previousFacing.current = nextFacing;
+      setFacesLeft(nextFacing);
+      setFrozen(null);
+    }
 
     if (reducedMotion) {
-      // §7.4: a reduced-motion user's pet never walks. It jumps — no timer, `travelling` stays
-      // false, and `durationMs` is 0 so the rig's own style agrees with `globals.css`'s forced
+      // §7.4: a reduced-motion user's pet never walks. It jumps — no timer, `travelling` false,
+      // and `durationMs` 0 so the rig's own style agrees with `globals.css`'s forced
       // `transition: none`. `facesLeft` above is still computed: the mirror is not motion.
+      // This branch is reached on a preference flip with the target unchanged, and it has to be:
+      // the alternative is a leg left in flight, whose pet `transition: none` has already snapped
+      // to its target — standing still, holding `run`, for up to the rest of the leg.
       setDurationMs(0);
       setTravelling(false);
       return;
     }
 
+    const ms = legDurationMs(from, target, windowWidth);
     setDurationMs(ms);
     setTravelling(true);
     // The only timer this hook owns, so the only one that can go stale: it is cleared by the
