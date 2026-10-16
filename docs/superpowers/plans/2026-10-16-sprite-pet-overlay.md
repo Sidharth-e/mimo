@@ -39,7 +39,7 @@ Two rules that override the per-task commands below wherever they disagree (ruli
 Five input classes the spec implies but no task's tests would otherwise cover. Each line names the behavior a reasonable person expects; the test that pins it is in the task named.
 
 1. **A manifest that disagrees with the actual art** — hand-authored pet sheets are the whole point of goal 6, so a `pet.json` naming a row the sheet does not have, or `frames: 0`, is a normal event, not a corrupt state. The app must fail loudly on a malformed manifest and degrade to `idle` on a missing animation, never emit a stylesheet that leaves a blank or crashing sprite. A sheet's height is the one piece of geometry a manifest could name a bad row from, so it is declared as `rows` and checked at parse; the bundled manifest's `rows` is pinned against the real image. *(Task 1, Task 3)*
-2. **`temperature: null`** on a machine with no readable sensor. It must drop out of the tone aggregate rather than count as `0` — otherwise every such machine reads as permanently calm and the pet never reacts. *(Task 4)*
+2. **`temperature: null`** on a machine with no readable sensor. It must drop out of the tone aggregate rather than count as `0` — a null sensor is not a reading of zero. **Note for reviewers: this cannot be pinned by an assertion through `aggregateTone`'s interface, and its absence is not a coverage gap.** `0 °C` ranks `"ok"` against `WARN_CELSIUS`/`HOT_CELSIUS`, and `"ok"` is the identity element of a worst-of maximum, so "null dropped" and "null read as `0`" produce identical output for every possible input — the two implementations are extensionally equal, and no test or run can tell them apart. Verified by construction at the skip in `tone.ts`, not by test. An earlier draft of this line claimed such a machine "reads as permanently calm" — that was false, since cpu and memory still reach warn and hot on their own axes. *(Task 4)*
 3. **The cursor poll returning `null`** while in `following` mode (no display server, or an invoke error). The pet must hold its last position or fall back home; it must not disappear or compute a `NaN` into a CSS custom property. *(Task 5)*
 4. **An out-of-range `GridPoint` from Rust** (`x > 1000`, or negative). Position must clamp to the stage so the pet cannot be flung off-screen by a bad coordinate. *(Task 5)*
 5. **A pet whose sheet has no `gaze` row** — the v1 sheet already in the working tree. Nothing in phases 1–3 may assume gaze exists, and the pet must load, idle, and walk correctly without it. *(Task 8)*
@@ -1208,19 +1208,13 @@ First visible milestone (spec §11 phase 1): a pet at a fixed point in the stage
   - `usePrefersReducedMotion(): boolean` — from `src/features/pet/useReducedMotion.ts`; the pet's own reduced-motion read, since the global kill rule is a scoped exception for this element (spec §10.5)
   - `Pet()` — the rig: sprite + panel
 
-**Testing note:** this is the first task with a component. Rather than add `jsdom` and a component-testing stack for one element, the fallback rule (the interesting logic) is already covered by `animationAt` in Task 1, and the rig's arithmetic by Task 5. So the test here is the **fallback-at-the-boundary** case in `PetSprite`'s own resolver — added to `manifest.test.ts` as one more case, not a new stack:
+**Testing note:** this is the first task with a component, and the repo's `vitest.config.ts` is `environment: "node"` with `include: ["src/**/*.test.ts"]` and no component-testing stack installed. Rather than add `jsdom` and Testing Library for one element, the logic is tested where it is pure: the animation fallback rule is `animationAt`'s (Task 1), and travel and facing are `resolveLocomotion`'s (Task 5). The one case this task owns — the fallback *at the boundary* a v1 pet hits — is Step 1's single case, added to `manifest.test.ts` rather than to a new stack. What is left is presentation (the `x/10` percent mapping, the panel's side flip) and stays a manual check; Task 10 makes the same call for the panel's conditional.
 
-```ts
-it("falls back to idle when the pet does not declare the chosen animation", () => {
-  // animationAt is the boundary: a v1 pet with no `gaze` must still idle
-  expect(animationAt(v1Pet, "gaze")).toBeNull();
-  expect(animationAt(v1Pet, IDLE_FALLBACK)).not.toBeNull();
-});
-```
+- [ ] **Step 1: Pin the v1 fallback at the loader boundary**
 
-- [ ] **Step 1: Write the failing test**
+This is a **characterisation test, not a TDD cycle**. Task 1 already built `animationAt` and `IDLE_FALLBACK`, so this case passes the moment it is written and there is no RED to observe. Do not manufacture one, and do not read its passing as a failure of this step — its job is to stop phases 4–6 from assuming `gaze` exists. Run it and confirm PASS.
 
-Add the case above to `src/features/pet/manifest.test.ts`, using a 9-row pet literal (Review Focus 5 — this is the `music-player-buddy/` shape):
+Add this case to `src/features/pet/manifest.test.ts`, using a v1 pet literal that declares no `rows`, matching the `music-player-buddy/` shape (Review Focus 5):
 
 ```ts
 const v1 = {
@@ -1495,7 +1489,7 @@ Spec §11 phase 3. The stats panel is reparented into the pet's container and hi
 **Files:**
 - Modify: `src/features/pet/Pet.tsx`
 - Modify: `src/features/hud/Hud.tsx`
-- Test: `src/features/hud/Hud.tsx` is presentation only — the conditional is the logic, and it is asserted by hand in Step 4.
+- Test: none added — `vitest.config.ts` is `environment: "node"` with `include: ["src/**/*.test.ts"]` and the repo has no component-testing stack, so a React conditional cannot be exercised without adding `jsdom` plus Testing Library for two comparisons. Task 8's testing note makes the same call for the same reason. `Hud.tsx`'s change here is a deletion (the drag affordance); `panelVisible` and `panelOnLeft` are asserted by hand in Step 4.
 
 **Interfaces:**
 - Consumes: `Hud` from `src/features/hud/Hud.tsx`.
