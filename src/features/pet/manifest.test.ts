@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ZodError } from "zod";
+import bundledPet from "../../assets/pets/mimo/pet.json";
 import { IDLE_FALLBACK, animationAt, frameOffset, parsePetManifest } from "./manifest";
 
 const v2 = {
@@ -88,5 +89,22 @@ describe("frameOffset", () => {
   it("starts at the animation's own row and column 0", () => {
     const pet = parsePetManifest(v2);
     expect(frameOffset(pet, pet.animations.greet, 0)).toEqual({ row: 3, column: 0 });
+  });
+});
+
+describe("bundled pet", () => {
+  it("declares its sheet's height, so the schema can check it", () => {
+    expect(parsePetManifest(bundledPet).rows).toBe(11);
+  });
+
+  it("the bundled manifest stays inside a v2 sheet's grid", () => {
+    // `rows: 11` is what the schema checks; this pins it against the real image,
+    // which the schema cannot see.
+    const pet = parsePetManifest(bundledPet);
+    for (const animation of Object.values(pet.animations)) {
+      const last = frameOffset(pet, animation, animation.frames - 1);
+      expect(last.row).toBeLessThan(11);
+      expect(last.column).toBeLessThan(8);
+    }
   });
 });
