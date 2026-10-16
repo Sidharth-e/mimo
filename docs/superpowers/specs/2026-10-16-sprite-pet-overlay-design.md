@@ -351,6 +351,21 @@ make it a single tunable.
    (`runRight` ↔ `runLeft`), because a flipped row reads backwards.
 3. When flipped, the gaze sector index must be mirrored too.
 
+> **As built, rule 2 is not applied, and cannot be.** Both rules at once compose
+> only on a sheet whose directional rows *share* a facing, where swapping the row
+> compensates for the mirror. The bundled prototype sheet does not: it is drawn
+> predominantly facing *left* (`runLeft` and all six pose rows) with only `runRight`
+> facing right, so applying rules 1 and 2 together cancels and the pet renders
+> facing the same way in both directions. `resolveSprite` in
+> `src/features/pet/state.ts` therefore fixes the row per animation and lets
+> `facesLeft` drive the mirror alone, **inverted** (`flip = !facesLeft`), because the
+> mirror is what turns a left-drawn row to face right. That function's doc comment
+> carries the measurements, the reason the anchor is the pose rows rather than the
+> run rows, and the one row (`alert`) the convention does not fit and which needs a
+> redraw. A replacement sheet drawn facing left throughout keeps this working
+> unchanged; a mixed sheet wants each animation's native facing declared in the
+> manifest instead of derived. Rule 3 is unaffected — `gaze` is unreachable today.
+
 ### 8.4 The manifest is loaded, not fetched
 
 Bundled under `src/assets/pets/<id>/` and imported, so it satisfies

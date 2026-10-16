@@ -155,12 +155,15 @@ describe("the sprite row and its mirror", () => {
     // same either way, with `flip` alone carrying the direction. This is the assertion that
     // would have caught it: the previous expression lived in `Pet.tsx`'s JSX, where nothing
     // in this node-environment suite could reach it, and it survived four reviews there.
-    expect(resolveSprite("run", false)).toEqual({ name: "runRight", flip: false });
-    expect(resolveSprite("run", true)).toEqual({ name: "runRight", flip: true });
+    expect(resolveSprite("run", false)).toEqual({ name: "runLeft", flip: true });
+    expect(resolveSprite("run", true)).toEqual({ name: "runLeft", flip: false });
   });
 
   it("leaves a non-directional row alone and mirrors it with the direction", () => {
-    expect(resolveSprite("idle", true)).toEqual({ name: "idle", flip: true });
-    expect(resolveSprite("slump", false)).toEqual({ name: "slump", flip: false });
+    // The sheet's pose rows are drawn facing left, so the mirror is what turns them right: it
+    // is on when the pet travels *right*, not when it travels left. Anchoring this the other
+    // way is what left six of the eight rows in use facing backwards.
+    expect(resolveSprite("idle", true)).toEqual({ name: "idle", flip: false });
+    expect(resolveSprite("slump", false)).toEqual({ name: "slump", flip: true });
   });
 });

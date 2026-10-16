@@ -92,9 +92,10 @@ export function Pet() {
   if (!cursorVisible) return null;
 
   // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
-  // facing. This sheet's do not, so `resolveSprite` fixes the row and lets the mirror carry
-  // the direction — swapping the row *and* mirroring cancelled, and the pet moonwalked
-  // rightward. The reasoning and the measurements are in that function's doc comment.
+  // facing. This sheet's do not — it is drawn largely facing left — so `resolveSprite` fixes
+  // the row per animation and lets `facesLeft` drive the mirror alone, inverted. Swapping the
+  // row *and* mirroring cancelled, and the pet moonwalked rightward. That function's doc
+  // comment carries the measurements and the one row the convention does not fit.
   const sprite = resolveSprite(choice.name, facesLeft);
 
   // The panel travels with the pet, so it is only shown where the pet *rests*: in
