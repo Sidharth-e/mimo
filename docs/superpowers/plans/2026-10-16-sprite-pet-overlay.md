@@ -739,7 +739,7 @@ Where the pet should be and which way it faces, as a pure function over the exis
 **Interfaces:**
 - Consumes: `GridPoint` from `src/lib/schemas.ts`; `HOME_POINT` and `CursorMode` from `src/features/assistant/store.ts`.
 - Produces:
-  - `TRAVEL_EPSILON = 4` (grid units; below this the pet is considered arrived)
+  - `TRAVEL_EPSILON = 4` (grid units; below this Euclidean distance to the previous target the pet is considered arrived — see the note on vertical travel below)
   - `clampPoint(point: GridPoint): GridPoint`
   - `type Locomotion = { target: GridPoint; travelling: boolean; facesLeft: boolean }`
   - `resolveLocomotion(args: { mode: CursorMode; pointer: GridPoint | null; liveCursor: GridPoint | null; previous: GridPoint | null; home?: GridPoint }): Locomotion`
@@ -808,6 +808,17 @@ describe("resolveLocomotion", () => {
     });
     expect(result.travelling).toBe(false);
   });
+
+  it("counts a purely vertical move as travel", () => {
+    // The rig transitions on both axes, so a straight-down cursor move still
+    // slides the pet across the screen. Reading travel from x alone would pose
+    // it idle while it slides — a standing glide, which is the one outcome the
+    // run animations exist to prevent.
+    const result = resolveLocomotion({
+      mode: "following", pointer: null, liveCursor: at(100, 900), previous: at(100, 100),
+    });
+    expect(result.travelling).toBe(true);
+  });
 });
 
 describe("clampPoint", () => {
@@ -875,11 +886,15 @@ export function resolveLocomotion(args: {
 
   return {
     target,
-    travelling: previous !== null && Math.abs(target.x - previous.x) > TRAVEL_EPSILON,
+    travelling:
+      previous !== null &&
+      Math.hypot(target.x - previous.x, target.y - previous.y) > TRAVEL_EPSILON,
     facesLeft: previous !== null && target.x < previous.x,
   };
 }
 ```
+
+**A note on vertical travel.** Travel is measured over both axes, because the rig it feeds transitions on both. `travelling` reads only `x` in an earlier draft, which meant a cursor moving straight down — a real gesture, not an edge case — left `|dx|` under the epsilon and posed the pet `idle` while it glided. `facesLeft` is still an `x`-only question, and the art offers only `runLeft`/`runRight`, so a purely vertical move plays `runRight`: the sheet has no downward walk, and a rightward run cycle over a vertical glide is closer to walking than a statue sliding sideways. Phases 4–6 can revisit that if a `runDown` row ever exists.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
