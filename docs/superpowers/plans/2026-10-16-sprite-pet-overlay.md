@@ -1661,10 +1661,12 @@ export function Pet() {
   return (
     // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
     // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
-    // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` puts 114px of a 156px
-    // pet below the window's bottom edge. Only the head shows, at rest, on any real display,
-    // because `fit_to_primary_monitor` sizes the window to the monitor. `PointerCursor` got
-    // away with the same anchor only by being 40px tall.
+    // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` drops `0.95·H + 156 − H`
+    // below the window's bottom edge: 114px of a 156px pet at this machine's ~832px-tall
+    // viewport, and more than half the pet on any viewport shorter than 1560px (the overflow is
+    // 156 − 0.05·H, so it falls to zero only at 3120px). Only the head shows, at rest, because
+    // `fit_to_primary_monitor` sizes the window to the monitor. A 40px-tall indicator got away
+    // with the same anchor; a 156px pet does not.
     // Rejected alternatives, recorded so they are not re-proposed: raising `HOME_POINT.y`
     // fixes the home case alone and leaves the pet clipped whenever the pointer itself is
     // low, in both `follow` and `point_at`; `-translate-y-1/2` (centre anchor) still clips
@@ -1779,7 +1781,11 @@ Spec §11 phase 2 — this deletes `PointerCursor` and makes the pet the thing t
 
 - [ ] **Step 1: Remove `PointerCursor`**
 
-Delete `src/features/assistant/PointerCursor.tsx` and its import and element from `src/features/assistant/Assistant.tsx`.
+Delete `src/features/assistant/PointerCursor.tsx`, then remove both of its uses in `Assistant.tsx` (`:4` the import, `:13` the element).
+
+There is a **third** reference, and it is not a consumer: `src/features/pet/Pet.tsx:106-107` says the rig's bottom-centre anchor is fine because *"`PointerCursor` got away with the same anchor only by being 40px tall."* The size fact is correct (`size-10` is 40px) and the contrast is the point, but once this step lands the comment names a module that no longer exists in the tree. Reword it to keep the fact and drop the dead reference — the size contrast is what carries the argument, not the file name — e.g. *"a 40px-tall indicator got away with the same anchor; a 156px pet does not."* Do not delete the comment: the anchor rationale is load-bearing and was reconstructed across three fix rounds.
+
+An earlier draft of this step named two references and left the third to be discovered by grep; it was found that way, and the commit had to widen its `git add` accordingly.
 
 - [ ] **Step 2: Verify every hotkey still has its meaning**
 
