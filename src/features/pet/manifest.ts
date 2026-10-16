@@ -8,15 +8,32 @@ export const petAnimationSchema = z.object({
 });
 export type PetAnimation = z.infer<typeof petAnimationSchema>;
 
-export const petManifestSchema = z.object({
-  id: z.string().min(1),
-  displayName: z.string().min(1),
-  spritesheet: z.string().min(1),
-  frameWidth: z.number().int().min(1),
-  frameHeight: z.number().int().min(1),
-  columns: z.number().int().min(1),
-  animations: z.record(z.string(), petAnimationSchema),
-});
+export const petManifestSchema = z
+  .object({
+    id: z.string().min(1),
+    displayName: z.string().min(1),
+    spritesheet: z.string().min(1),
+    frameWidth: z.number().int().min(1),
+    frameHeight: z.number().int().min(1),
+    columns: z.number().int().min(1),
+    rows: z.number().int().min(1).optional(),
+    animations: z.record(z.string(), petAnimationSchema),
+  })
+  .superRefine((pet, ctx) => {
+    // Only checkable when the sheet's height is declared; an undeclared height is the
+    // spec's own manifest shape (spec §8.2) and must keep parsing.
+    if (pet.rows === undefined) return;
+    for (const [name, animation] of Object.entries(pet.animations)) {
+      const { row } = frameOffset(pet, animation, animation.frames - 1);
+      if (row >= pet.rows) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["animations", name],
+          message: `runs to row ${row}, past the declared ${pet.rows}-row sheet`,
+        });
+      }
+    }
+  });
 export type PetManifest = z.infer<typeof petManifestSchema>;
 
 /** Played when a requested animation is not declared by this pet. */
@@ -30,6 +47,7 @@ export function animationAt(pet: PetManifest, name: string): PetAnimation | null
   return pet.animations[name] ?? null;
 }
 
+/** `index` must be within `[0, animation.frames)` — callers modulo it; `frames` is carried, not consulted. */
 export function frameOffset(
   pet: PetManifest,
   animation: PetAnimation,

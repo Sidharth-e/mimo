@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { animationAt, frameOffset, parsePetManifest } from "./manifest";
+import { ZodError } from "zod";
+import { IDLE_FALLBACK, animationAt, frameOffset, parsePetManifest } from "./manifest";
 
 const v2 = {
   id: "mimo-pet",
@@ -8,6 +9,7 @@ const v2 = {
   frameWidth: 192,
   frameHeight: 208,
   columns: 8,
+  rows: 11,
   animations: {
     idle: { row: 0, frames: 6, loopMs: 5500 },
     greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
@@ -28,18 +30,30 @@ describe("parsePetManifest", () => {
 
   it("rejects frames: 0", () => {
     const bad = { ...v2, animations: { idle: { row: 0, frames: 0, loopMs: 100 } } };
-    expect(() => parsePetManifest(bad)).toThrow();
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
   });
 
   it("rejects a missing columns field", () => {
     const bad = { ...v2 } as Record<string, unknown>;
     delete bad.columns;
-    expect(() => parsePetManifest(bad)).toThrow();
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
   });
 
   it("rejects a non-integer row", () => {
     const bad = { ...v2, animations: { idle: { row: 1.5, frames: 6, loopMs: 100 } } };
-    expect(() => parsePetManifest(bad)).toThrow();
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
+  });
+
+  it("rejects an animation whose last frame runs off a declared sheet", () => {
+    // gaze spans rows 9-10, so a sheet declaring 10 rows (0-9) cannot hold it.
+    const bad = { ...v2, rows: 10 };
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
+  });
+
+  it("accepts that same animation when no row count is declared", () => {
+    const withoutRows = { ...v2 } as Record<string, unknown>;
+    delete withoutRows.rows;
+    expect(parsePetManifest(withoutRows).rows).toBeUndefined();
   });
 });
 
@@ -50,6 +64,11 @@ describe("animationAt", () => {
 
   it("returns null for an undeclared animation, so the caller can fall back", () => {
     expect(animationAt(parsePetManifest(v2), "slump")).toBeNull();
+  });
+
+  it("names the animation a caller falls back to, and it is always declared", () => {
+    expect(IDLE_FALLBACK).toBe("idle");
+    expect(animationAt(parsePetManifest(v2), IDLE_FALLBACK)).not.toBeNull();
   });
 });
 
