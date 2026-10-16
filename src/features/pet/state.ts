@@ -7,6 +7,11 @@ export type PetInput = {
   hasPending: boolean;
   talking: boolean;
   tone: Tone;
+  /**
+   * `null` means no previous reading, which counts as a rising edge: a machine that is
+   * already warm when the pet first appears alerts once, because nothing has
+   * acknowledged it yet.
+   */
   previousTone: Tone | null;
   travelling: boolean;
   /** A one-shot that has already played and must not replay. */
