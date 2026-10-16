@@ -550,7 +550,10 @@ Ordered so each phase is usable on its own.
 4. **Mood.** Stats → `tone` → state machine, with edge-triggered one-shots and
    the shared tone function from §10.1.
 5. **Wander.** Idle roaming: pick a target, walk to it, dwell, repeat; stop
-   roaming when hot.
+   roaming when hot. **Designed in `2026-10-17-pet-presence-and-wander-design.md`**,
+   which answers §13's open question below and extends this phase with the
+   presence model (away / resting / hidden), the exit-and-entrance gesture, and
+   the bubble's re-anchoring.
 6. **Gaze.** v2 sheets only: 10Hz cursor poll → 16-sector quantisation →
    row 9–10 frames, with dead zone, idle reset, and the mirror rule.
 
@@ -591,13 +594,21 @@ call with a one-line knob, so it is not worth blocking on.
 
 ## 13. Left to the builder
 
+**Four of these are answered by `2026-10-17-pet-presence-and-wander-design.md`**
+— the wander algorithm, the walk duration, the bubble anchoring, and whether
+the pet hides when the assistant window is hidden — and the list is kept as
+written so it stays readable as the state of this document when it was approved.
+
 - Exact wander algorithm (target selection, dwell distribution, walk speed).
 - Easing and duration for the walk-to-target interpolation.
 - Whether the panel trails with a lag or is rigidly attached — the current
   reading of "auto move along with the pet" is **rigid**, but this is a taste
-  call worth trying both ways.
+  call worth trying both ways. (Still open: the 17th's document keeps it rigid
+  and does not re-litigate it.)
 - Bubble anchoring geometry once the pet moves.
-- Whether the pet hides when the assistant window is hidden.
+- Whether the pet hides when the assistant window is hidden. (Answered: no. The
+  pet is the pointer, and it hides only on the user's `⌃⌥H`, or automatically
+  while the user is active.)
 - Testing approach for the player and the state machine.
 
 ## 14. Licensing
