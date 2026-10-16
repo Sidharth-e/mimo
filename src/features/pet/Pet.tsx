@@ -11,7 +11,7 @@ import { PetSprite, usePetStylesheet } from "./PetSprite";
 import { PET_SCALE } from "./keyframes";
 import { GRID_MAX, resolveLocomotion } from "./locomotion";
 import { parsePetManifest } from "./manifest";
-import { resolvePresence, type Presence } from "./presence";
+import { freezesLegOnLeave, resolvePresence, type Presence, type PresenceInput } from "./presence";
 import { resolvePetAnimation, resolveSprite } from "./state";
 import { useInputIdleSeconds } from "./useInputIdle";
 import { useLegs } from "./useLegs";
@@ -133,7 +133,10 @@ export function Pet() {
   // whether it roams at all, the way `choice` below decides what it plays. The store's stamp is an
   // absolute epoch time and the policy takes an age, so the subtraction belongs here rather than
   // in the store.
-  const presence = resolvePresence({
+  //
+  // **One object, two readers**: the policy here and the cancel rule further down. Two calls over
+  // two separately-built inputs is how the ladder and the cancel rule drift apart.
+  const presenceInput: PresenceInput = {
     cursorVisible,
     mode,
     busy,
@@ -141,7 +144,23 @@ export function Pet() {
     reducedMotion,
     idleSeconds,
     explicitRequestMsAgo: requestedAt === null ? null : Date.now() - requestedAt,
-  });
+  };
+
+  const presence = resolvePresence(presenceInput);
+
+  // §4.4's cancel rule, read off the same input object — `Presence` alone cannot answer it, since
+  // `parked` is four different rows of §4's table and only two of them stop the pet where it
+  // stands. `freezesLegOnLeave` walks those rows in the policy's own order.
+  //
+  // Two of its `false` rows look like omissions and are not (they are commented at length in
+  // `presence.ts` too, because this is the pair a reader would "fix"):
+  // - §6.1's exit run: `hidden` and `aside` own the leg that carries the pet off the edge
+  //   (Task 6). A cancel in the same commit freezes the pet where it stands, and since
+  //   `exitPoint` is absolute in `x`, no second exit leg is ever committed — Task 6's timer then
+  //   culls a pet that never moved.
+  // - §7.5's `⌃⌥D`: the hold's parked row *is* the come-here-now, and cancelling it freezes the
+  //   pet instead of walking it home.
+  const freezesLeg = freezesLegOnLeave(presenceInput);
 
   const wander = useWander(presence === "roaming", { halfWidthPx: PET_WIDTH / 2 });
 
@@ -208,19 +227,20 @@ export function Pet() {
     if (presence !== "halted") previousTarget.current = legTarget;
   }, [presence, legTarget]);
 
-  // Leaving `roaming` ends a leg in flight where it stands (§4.4). The hot case is the reason
-  // this exists: a machine that goes hot mid-walk must stop and slump, not glide to its target
-  // with the slump already on (`Review Focus 4`), and a tool starting or a confirmation arriving
-  // mid-walk is the same rule. `previousPresence` is what makes it a transition detector — the
-  // effect also re-runs whenever `travelling` moves, and without the guard every later leg would
-  // be cancelled the moment it began, so a parked pet's pointer-following would freeze the pet
-  // on the spot. The cancel itself re-anchors the *next* leg to where the pet actually stopped,
+  // Leaving `roaming` ends a leg in flight where it stands (§4.4) — when the leave is one of the
+  // rows that says so, which is `freezesLeg`'s whole job. The hot case is the reason this exists:
+  // a machine that goes hot mid-walk must stop and slump, not glide to its target with the slump
+  // already on (`Review Focus 4`), and a tool starting or a follow arriving mid-walk is the same
+  // rule. `previousPresence` is what makes it a transition detector — the effect also re-runs
+  // whenever `travelling` or `freezesLeg` moves, and without the guard a later leg would be
+  // cancelled the moment it began, so a parked pet's pointer-following would freeze the pet on
+  // the spot. The cancel itself re-anchors the *next* leg to where the pet actually stopped,
   // which is why nothing here needs to know what `legs.target` currently holds.
   useEffect(() => {
     const wasRoaming = previousPresence.current === "roaming";
     previousPresence.current = presence;
-    if (wasRoaming && presence !== "roaming" && legs.travelling) legs.cancel();
-  }, [presence, legs.travelling, legs.cancel]);
+    if (wasRoaming && freezesLeg && legs.travelling) legs.cancel();
+  }, [presence, freezesLeg, legs.travelling, legs.cancel]);
 
   if (!cursorVisible) return null;
 

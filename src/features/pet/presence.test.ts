@@ -4,7 +4,7 @@ import { HOME_POINT } from "../assistant/store";
 import {
   AWAY_AFTER_S, EDGE_SPLIT_X, EXPLICIT_HOLD_S, EXIT_SLACK_PX, MAX_LEG_MS, MIN_LEG_GRID,
   MIN_LEG_MS, PANEL_FLIP_X, PET_SPEED_PX_PER_S, WANDER_Y, exitPoint, exitSide, facingFor,
-  legDurationMs, resolvePanelSide, resolvePresence, safeBoxX, wanderTarget,
+  freezesLegOnLeave, legDurationMs, resolvePanelSide, resolvePresence, safeBoxX, wanderTarget,
 } from "./presence";
 
 const active = {                // the baseline every case varies one field of
@@ -99,6 +99,65 @@ describe("resolvePresence", () => {
 
   it("roams only when the user is away and nothing else applies", () => {
     expect(resolvePresence({ ...active, idleSeconds: AWAY_AFTER_S + 1 })).toBe("roaming");
+  });
+});
+
+describe("freezesLegOnLeave", () => {
+  // One case per row of §4's table, in the table's order. The baseline is row 8 (`aside`), so
+  // each case below varies exactly one field of it — except the last three, which are precedence.
+
+  it("does not cancel for the latch: the exit run is that row's own gesture (§6.1)", () => {
+    expect(freezesLegOnLeave({ ...active, cursorVisible: false })).toBe(false);
+  });
+
+  it("does not cancel on an unreadable idle time, which takes the pet home at its own speed", () => {
+    expect(freezesLegOnLeave({ ...active, idleSeconds: null })).toBe(false);
+  });
+
+  it("cancels when following or pinned takes the target over (§4.4)", () => {
+    // The pointer replaces the wander target, so the new leg has to start from where the pet
+    // actually is — which is what the cancel's re-anchor is for.
+    expect(freezesLegOnLeave({ ...active, mode: "following" })).toBe(true);
+    expect(freezesLegOnLeave({ ...active, mode: "pinned" })).toBe(true);
+  });
+
+  it("cancels while the assistant is busy, so the pose and the motion agree (§4.4)", () => {
+    expect(freezesLegOnLeave({ ...active, busy: true })).toBe(true);
+  });
+
+  it("does not cancel under reduced motion, where no leg can be in flight (§7.4)", () => {
+    expect(freezesLegOnLeave({ ...active, reducedMotion: true })).toBe(false);
+  });
+
+  it("cancels on a hot machine, which stops where it stands and slumps (§4.3)", () => {
+    expect(freezesLegOnLeave({ ...active, tone: "hot" })).toBe(true);
+  });
+
+  it("does not cancel for a fresh explicit gesture, which walks the pet home (§7.5)", () => {
+    expect(freezesLegOnLeave({ ...active, explicitRequestMsAgo: 0 })).toBe(false);
+  });
+
+  it("does not cancel for the away rule: the exit run owns that leg too (§6.1)", () => {
+    expect(freezesLegOnLeave({ ...active, idleSeconds: AWAY_AFTER_S - 0.001 })).toBe(false);
+  });
+
+  it("does not cancel while roaming, because nothing is leaving", () => {
+    expect(freezesLegOnLeave({ ...active, idleSeconds: AWAY_AFTER_S + 1 })).toBe(false);
+  });
+
+  it("reads §4 as precedence: busy's parked row outranks the hold's", () => {
+    // Both rows match and both are `parked`; the table is ordered, not a list of alternatives.
+    expect(freezesLegOnLeave({ ...active, busy: true, explicitRequestMsAgo: 0 })).toBe(true);
+  });
+
+  it("reads §4 as precedence: following outranks hot", () => {
+    expect(freezesLegOnLeave({ ...active, mode: "following", tone: "hot" })).toBe(true);
+  });
+
+  it("reads §4 as precedence: reduced motion outranks hot, and is answered first", () => {
+    // The case that tells "first match wins" from "any matching row cancels": row 5 sits above
+    // row 6, and a reduced-motion pet never walks, so there is no leg for the hot row to end.
+    expect(freezesLegOnLeave({ ...active, reducedMotion: true, tone: "hot" })).toBe(false);
   });
 });
 

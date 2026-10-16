@@ -59,6 +59,53 @@ export function resolvePresence(input: PresenceInput): Presence {
   return "roaming";
 }
 
+/**
+ * Does leaving `roaming` end a leg in flight where it stands? (spec §4.4, plus §4.3's hot case)
+ *
+ * **`Presence` cannot answer this, which is why the rule is a second function here.** `parked` is
+ * four different rows of the table above — an unreadable idle time (2), an explicit follow or
+ * point (3), a busy assistant (4) and a fresh explicit gesture (7) — and only two of them stop the
+ * pet mid-walk. A predicate over the *value* would have to pick one answer for all four.
+ *
+ * It therefore walks the same rows over the same input object, in the same order, and returns at
+ * the first match — the ordering is load-bearing and mirrors `resolvePresence`, so the two cannot
+ * drift apart. "First match wins" is not the same question as "does any matching row cancel": a
+ * reduced-motion pet on a hot machine is row 5's `parked`, and row 5 sits above row 6.
+ *
+ * The four rows that answer `false` while looking like omissions, each with the section that
+ * explains it — do not "fix" any of them into a cancel:
+ * - **row 1, `!cursorVisible` (§6.1)**: running off the edge is this row's own gesture. The leg it
+ *   needs is the exit leg, and cancelling that instead freezes the pet mid-screen.
+ * - **row 2, unknown idle**: the pet is going home at its ordinary walk; there is no glide to cut.
+ * - **row 5, `reducedMotion` (§7.4)**: the pet never walks, so no leg can be in flight at all.
+ * - **row 7, the explicit gesture (§7.5)**: `⌃⌥D` is "come here now", so the pet has to *walk*
+ *   home. Cancelling on that row freezes it where it stands, which is the gesture deleted — and
+ *   that is the trap here, because row 7 is `parked` exactly as rows 3 and 4 are.
+ *
+ * Rows 8 and 9 answer `false` for the same reason as row 1: the away rule's exit run and the
+ * wander own their own legs.
+ *
+ * **This answers a question about a transition; the caller owns the gate.** It says "this arrival
+ * ends a leg", not "there is a leg to end" — the caller still has to be leaving `roaming` with a
+ * leg in flight for the cancel to mean anything.
+ */
+export function freezesLegOnLeave(input: PresenceInput): boolean {
+  if (!input.cursorVisible) return false;
+  if (input.idleSeconds === null) return false;
+  if (input.mode !== "docked") return true;
+  if (input.busy) return true;
+  if (input.reducedMotion) return false;
+  if (input.tone === "hot") return true;
+  if (
+    input.explicitRequestMsAgo !== null &&
+    input.explicitRequestMsAgo < EXPLICIT_HOLD_S * 1000
+  ) {
+    return false;
+  }
+  // Rows 8 and 9: the away rule's exit run and wandering each own their own leg.
+  return false;
+}
+
 export function exitSide(x: number): Side {
   return x < EDGE_SPLIT_X ? "left" : "right";
 }
