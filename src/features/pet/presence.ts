@@ -1,0 +1,138 @@
+import type { GridPoint } from "../../lib/schemas";
+import type { Tone } from "../hud/tone";
+import type { CursorMode } from "../assistant/store";
+import { GRID_MAX, TRAVEL_EPSILON } from "./locomotion";
+
+// One taste knob each, all in the pure module so `pnpm test` can cover the thresholds and
+// nothing downstream has to invent a number. Values are spec §4-§8.
+export const AWAY_AFTER_S = 15;
+export const EXPLICIT_HOLD_S = 10;
+export const IDLE_POLL_MS = 1000;
+export const PET_SPEED_PX_PER_S = 320;
+export const MIN_LEG_MS = 120;
+export const MAX_LEG_MS = 4000;
+export const PANEL_FLIP_X = 600;
+export const WANDER_Y = { min: 300, max: 980 };
+export const MIN_LEG_GRID = 150;
+export const DWELL_MIN_MS = 2000;
+export const DWELL_MAX_MS = 6000;
+export const EDGE_SPLIT_X = 500;
+export const EXIT_SLACK_PX = 24;
+
+export type Presence = "hidden" | "parked" | "halted" | "aside" | "roaming";
+export type Side = "left" | "right";
+
+export type PresenceInput = {
+  cursorVisible: boolean;
+  mode: CursorMode;
+  busy: boolean;
+  tone: Tone;
+  reducedMotion: boolean;
+  idleSeconds: number | null;
+  explicitRequestMsAgo: number | null;
+};
+
+export function resolvePresence(input: PresenceInput): Presence {
+  // The rows below are spec §4's precedence table, in its order, first match wins.
+  if (!input.cursorVisible) return "hidden";
+  // Unknown is not idle. An unreadable idle time is the common case on a platform with no
+  // implementation, and it is also every launch's first render (`useInputIdle` is a query,
+  // so its data is not there yet) — read as "just now", not as "gone", or the pet roams
+  // around a working user by default.
+  if (input.idleSeconds === null) return "parked";
+  // An explicit follow or point is a request to *see* the pet there, so presence does not apply.
+  if (input.mode !== "docked") return "parked";
+  if (input.busy) return "parked";
+  if (input.reducedMotion) return "parked";
+  // Hot outranks away: the slump is the signal, and hiding it to be polite loses the point.
+  if (input.tone === "hot") return "halted";
+  // Do not delete this row. Summoning the pet is itself hardware input, so `idleSeconds`
+  // resets on the hotkey: without the hold, `⌃⌥H` runs the pet in and row 8 immediately
+  // runs it back out — and `⌃⌥H` is the only control there is (§4.1).
+  if (
+    input.explicitRequestMsAgo !== null &&
+    input.explicitRequestMsAgo < EXPLICIT_HOLD_S * 1000
+  ) {
+    return "parked";
+  }
+  if (input.idleSeconds < AWAY_AFTER_S) return "aside";
+  return "roaming";
+}
+
+export function exitSide(x: number): Side {
+  return x < EDGE_SPLIT_X ? "left" : "right";
+}
+
+function clampGrid(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(GRID_MAX, Math.max(0, value));
+}
+
+// The clamp-safe span, in grid units, from the pet's own half width (spec §5.4). Ordering
+// the two ends before clamping is what keeps a window narrower than the pet from inverting
+// the box: the rig's own `clamp()` resolves such a case rather than failing, and so does this.
+export function safeBoxX(windowWidth: number, halfWidthPx: number): { min: number; max: number } {
+  const half = (halfWidthPx / windowWidth) * GRID_MAX;
+  const min = Math.min(half, GRID_MAX - half);
+  const max = Math.max(half, GRID_MAX - half);
+  return { min: clampGrid(min), max: clampGrid(max) };
+}
+
+function draw(box: { min: number; max: number }, random: () => number): GridPoint {
+  return {
+    x: box.min + random() * (box.max - box.min),
+    y: WANDER_Y.min + random() * (WANDER_Y.max - WANDER_Y.min),
+  };
+}
+
+export function wanderTarget(
+  from: GridPoint,
+  args: { windowWidth: number; halfWidthPx: number; random: () => number },
+): GridPoint {
+  const box = safeBoxX(args.windowWidth, args.halfWidthPx);
+  const first = draw(box, args.random);
+  if (Math.hypot(first.x - from.x, first.y - from.y) >= MIN_LEG_GRID) return first;
+
+  // The resample is once and only once. The rejection is a bias against fidgeting, not an
+  // invariant, and an unbounded loop is how a narrow window hangs the hook.
+  return draw(box, args.random);
+}
+
+// The one function here that returns a coordinate outside 0-GRID_MAX: the exit leg is a
+// walk whose target is off the window, so the pet's box clears the edge by half its width
+// plus a slack. `y` is carried through because the pet leaves sideways, never vertically.
+export function exitPoint(
+  side: Side,
+  from: GridPoint,
+  args: { windowWidth: number; halfWidthPx: number },
+): GridPoint {
+  const clearance = ((args.halfWidthPx + EXIT_SLACK_PX) / args.windowWidth) * GRID_MAX;
+  return { x: side === "left" ? -clearance : GRID_MAX + clearance, y: from.y };
+}
+
+export function legDurationMs(from: GridPoint, to: GridPoint, windowWidth: number): number {
+  const distancePx = (Math.abs(to.x - from.x) / GRID_MAX) * windowWidth;
+  const durationMs = (distancePx / PET_SPEED_PX_PER_S) * 1000;
+  // A zero-length leg — and an unreadable window width, which divides the same way — still
+  // needs a duration, or the rig has none to play `run` for.
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return MIN_LEG_MS;
+  return Math.min(MAX_LEG_MS, Math.max(MIN_LEG_MS, durationMs));
+}
+
+export function facingFor(from: GridPoint, to: GridPoint, previous: boolean): boolean {
+  const delta = to.x - from.x;
+  // A jitter of a few grid units must not strobe the mirror; a genuine reversal still flips.
+  if (Math.abs(delta) <= TRAVEL_EPSILON) return previous;
+  return delta < 0;
+}
+
+export function resolvePanelSide(
+  renderedX: number,
+  travelling: boolean,
+  previousSide: boolean,
+): boolean {
+  // Settled, the pet *is* at its target, so the target is the rendered position. Mid-leg it
+  // is far from both edges — where either side fits — so holding the previous side is never
+  // wrong and never mounts the panel past the window edge.
+  return travelling ? previousSide : renderedX > PANEL_FLIP_X;
+}
