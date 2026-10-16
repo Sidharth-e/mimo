@@ -11,7 +11,7 @@ import { PetSprite, usePetStylesheet } from "./PetSprite";
 import { PET_SCALE } from "./keyframes";
 import { resolveLocomotion } from "./locomotion";
 import { parsePetManifest } from "./manifest";
-import { resolvePetAnimation } from "./state";
+import { resolvePetAnimation, resolveSprite } from "./state";
 import { usePrefersReducedMotion } from "./useReducedMotion";
 
 const pet = parsePetManifest(petJson);
@@ -91,11 +91,11 @@ export function Pet() {
 
   if (!cursorVisible) return null;
 
-  // Spec §8.3's two flip rules compose: the container is mirrored when the pet faces
-  // left (rule 1), and the row played is therefore the *opposite* direction's (rule 2).
-  // Mirroring `runRight` is what makes the pet run leftward. Pairing `runLeft` with
-  // the mirror would flip it back around and the pet would moonwalk.
-  const name = choice.name === "run" ? (facesLeft ? "runRight" : "runLeft") : choice.name;
+  // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
+  // facing. This sheet's do not, so `resolveSprite` fixes the row and lets the mirror carry
+  // the direction — swapping the row *and* mirroring cancelled, and the pet moonwalked
+  // rightward. The reasoning and the measurements are in that function's doc comment.
+  const sprite = resolveSprite(choice.name, facesLeft);
 
   // The panel travels with the pet, so it is only shown where the pet *rests*: in
   // `following` and `pinned` the pet sits under the pointer, and a panel glued there would
@@ -163,8 +163,8 @@ export function Pet() {
     >
       <PetSprite
         pet={pet}
-        animation={name}
-        flip={facesLeft}
+        animation={sprite.name}
+        flip={sprite.flip}
         // Report only a spent *one-shot*. `slump` is finite on both of its branches,
         // but the hot-machine branch is a steady state (§10.4), so reporting it would
         // set `spent` to "slump" while `choice.oneShot` stays false — and the clearing

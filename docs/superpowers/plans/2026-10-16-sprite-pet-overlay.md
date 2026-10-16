@@ -1027,7 +1027,7 @@ The priority ladder from spec §10.2 as a pure function, with edge-triggered one
   - `type PetChoice = { name: string; oneShot: boolean }`
   - `resolvePetAnimation(input: PetInput): PetChoice`
 
-`"run"` is returned for a travelling pet; the caller maps it to `runLeft`/`runRight` using `facesLeft` from Task 5, because direction is locomotion's business, not the ladder's.
+`"run"` is returned for a travelling pet; the caller resolves it through `resolveSprite` using `facesLeft` from Task 5, because direction is locomotion's business, not the ladder's. **`resolveSprite` fixes the row to `runRight` and lets `facesLeft` drive only the mirror** — the ladder names the *motion*, not the art. An earlier version of the caller picked between `runLeft` and `runRight` as well as mirroring, which cancelled on this sheet: see the note under Task 8's sprite step and the function's own doc comment.
 
 **Why `suppress` exists** (spec §10.3 — do not drop it): a one-shot is a CSS animation with a finite `iteration-count`, so when it finishes the element holds the pose its class rule rests on (Task 2 — the class rule's own `background-position`, set to the animation's last frame) and stops. Nothing about `talking` or a warn edge clears on its own — `talking` stays true for `TALK_TEST_DURATION_MS` (3000ms) while `greet` only runs 1400ms — so without `suppress` the pet would freeze mid-reaction and hold that pose for the rest of the trigger. `suppress` is the name of a one-shot that has already played; the ladder skips it and falls through to the rung below. The caller owns the name because only it sees `animationend`.
 
@@ -1652,11 +1652,11 @@ export function Pet() {
 
   if (!cursorVisible) return null;
 
-  // Spec §8.3's two flip rules compose: the container is mirrored when the pet faces
-  // left (rule 1), and the row played is therefore the *opposite* direction's (rule 2).
-  // Mirroring `runRight` is what makes the pet run leftward. Pairing `runLeft` with
-  // the mirror would flip it back around and the pet would moonwalk.
-  const name = choice.name === "run" ? (facesLeft ? "runRight" : "runLeft") : choice.name;
+  // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
+  // facing. This sheet's do not, so `resolveSprite` fixes the row and lets the mirror carry
+  // the direction — swapping the row *and* mirroring cancelled, and the pet moonwalked
+  // rightward. The reasoning and the measurements are in that function's doc comment.
+  const sprite = resolveSprite(choice.name, facesLeft);
 
   return (
     // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
@@ -1696,8 +1696,8 @@ export function Pet() {
     >
       <PetSprite
         pet={pet}
-        animation={name}
-        flip={facesLeft}
+        animation={sprite.name}
+        flip={sprite.flip}
         // Report only a spent *one-shot*. `slump` is finite on both of its branches,
         // but the hot-machine branch is a steady state (§10.4), so reporting it would
         // set `spent` to "slump" while `choice.oneShot` stays false — the clearing
@@ -1711,6 +1711,10 @@ export function Pet() {
   );
 }
 ```
+
+**The flip pairing shipped wrong, and this step's snippet was the defect.** The version of `const name = …` above the fix read `facesLeft ? "runRight" : "runLeft"`, paired with `flip={facesLeft}` — spec §8.3 rules 1 and 2 applied together. Those two rules compose only on a sheet whose directional rows *share* a facing, which is the convention they were inherited from (§5.1's notes: their sheet is built so a flipped row reads backwards, so swapping the row compensates for the mirror). The bundled sheet is not built that way. Measured from the alpha silhouette — head band versus feet band as a fraction of a 192px cell — `runRight` leans +0.077 right across 8/8 frames and `runLeft` leans −0.081 across 0/8, so each row faces the direction it is named for and the two rules cancel. Both directions rendered a left-facing pet: **it moonwalked whenever it ran right.** Four reviews and a green suite missed it, because the pairing lived in JSX that a node-environment suite cannot reach; the fix moves it into `resolveSprite` in `state.ts`, where `state.test.ts` now pins it and a mutation probe confirms the assertion fails on the old expression.
+
+**Not fixed here, because it is an art decision rather than a code one:** the sheet's non-run rows are drawn facing *left* (idle −0.050, greet −0.029, slump −0.083, waiting −0.041, working −0.037, thinking −0.033), so `flip` mirrors them the opposite way from the run rows. For a replacement sheet the choice is between (a) one right-facing run cycle plus right-facing poses — the convention these rules assume, and the smallest art — and (b) natively directional rows with no mirror at all, which would need the manifest to declare each animation's native facing rather than deriving it. Recorded on the carry-forward for the art decision rather than decided here.
 
 Then render it in `src/features/assistant/Assistant.tsx`:
 
@@ -1862,7 +1866,7 @@ and use `` `${panelOnLeft ? "right-full mr-3" : "left-full ml-3"}` `` in place o
 
 **The width is the primary monitor's, and the window is not resizable.** An earlier draft of this step said "the window is resizable, so a user who shrinks it far enough reintroduces an overrun near the right edge." That is false: `tauri.conf.json` marks the assistant window `"resizable": false` and nothing calls `set_resizable`, so `W` is whatever `fit_to_primary_monitor` reads at launch. The overrun needs `W < 810` — 0px at 810, 16.8px at 768, 44px at 700 — and no ordinary primary display is that narrow, so the parked risk is unreachable rather than live. It stays parked as a note that this is a heuristic tuned to a typical monitor, not as an open bug.
 
-**The flip cannot fire in this phase, and the check that would have exercised it cannot be performed.** `panelVisible` is `mode === "docked"`, and `resolveLocomotion` returns `home` for every mode that is not pinned-with-pointer or following-with-reading — it never consults the pointer on the docked path. `HOME_POINT.x` is 500, so `target.x > 600` is false in every state where the panel is on screen: **the guard is presently dead code and the panel always sits on the pet's right.** The one reachable consequence is a `⌃⌥D` return from the far right, where `target` jumps home while the rig is still mid-transition, mounting the panel to the right of a pet that is briefly still near the edge — ~100ms and self-correcting. Phase 5's wander is where this line comes alive, and it will need the side keyed off the pet's **rendered** position rather than `target`, which is the *destination*: during a leftward wander leg from the right side, the panel would be placed by the arrival point while the pet is still crossing. Recorded on the carry-forward rather than fixed here.
+**The flip cannot fire in this phase, and the check that would have exercised it cannot be performed.** `panelVisible` is `mode === "docked"`, and `resolveLocomotion` returns `home` for every mode that is not pinned-with-pointer or following-with-reading — it never consults the pointer on the docked path. `HOME_POINT.x` is 500, so `target.x > 600` is false in every state where the panel is on screen: **the guard is presently dead code and the panel always sits on the pet's right.** The one reachable consequence is a `⌃⌥D` return from the far right, where `target` jumps home while the rig is still mid-transition, mounting the panel to the right of a pet that is briefly still near the edge. The overrun clears after a fixed 180px of travel — the anchor clamps at `calc(100% - 72px)` and the panel's right edge is that plus 12px plus 240px, so at the clamp it sits exactly 180px past the window, at every width — which at 500ms is ~139ms on a 1440-wide display and ~101ms on a 1920-wide one, and shorter than either because the transition eases out. Self-correcting, and a judgement call for a human rather than a number to trust. Phase 5's wander is where this line comes alive, and it will need the side keyed off the pet's **rendered** position rather than `target`, which is the *destination*: during a leftward wander leg from the right side, the panel would be placed by the arrival point while the pet is still crossing. Recorded on the carry-forward rather than fixed here.
 
 - [ ] **Step 4: Verify by hand**
 
@@ -1871,7 +1875,7 @@ Run: `pnpm tauri dev`, then:
 - Default (`docked`): the panel sits beside the pet at bottom-centre and shows live cpu / mem / temp.
 - `⌃⌥F` or `⌃⌥P`: the panel disappears and only the pet travels.
 - `⌃⌥D`: the panel reappears with the pet at home.
-- **The flip cannot be exercised in this phase — do not report its absence as a bug.** The panel is visible only in `docked`, where the pet is always at `HOME_POINT` (`x = 500`), so `panelOnLeft` is never true; and `⌃⌥P` sets `pinned`, which *hides* the panel rather than flipping it. The nearest reachable thing is `⌃⌥D` pressed from the far right: expect the panel to appear on the pet's right while the pet is still travelling home, settling within ~150ms. Judge whether that brief misplacement is acceptable — phase 5's wander is where the flip becomes real.
+- **The flip cannot be exercised in this phase — do not report its absence as a bug.** The panel is visible only in `docked`, where the pet is always at `HOME_POINT` (`x = 500`), so `panelOnLeft` is never true; and `⌃⌥P` sets `pinned`, which *hides* the panel rather than flipping it. The nearest reachable thing is `⌃⌥D` pressed from the far right: expect the panel to appear on the pet's right while the pet is still travelling home, running ~180px past the window and settling once the pet has come that far in from the edge — ~100–150ms depending on the display's width, and shorter than a linear estimate because the transition eases out. Judge whether it reads as a glitch or as motion. Judge whether that brief misplacement is acceptable — phase 5's wander is where the flip becomes real.
 - Confirm the memory `Metric` is not cramped: the panel is now 240px where the retired overlay HUD was 340px, leaving ~100px for the metric column after the Gauge and `gap-4`. Check that the `GB` figure is not touching the panel's right edge (an estimate from font metrics, not a measurement).
 - Confirm the numbers still update once a second, and that clicking anywhere still reaches the app underneath — the pet must not have made the window interactive (spec §9).
 

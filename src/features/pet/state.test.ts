@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePetAnimation, type PetInput } from "./state";
+import { resolvePetAnimation, resolveSprite, type PetInput } from "./state";
 
 const calm: PetInput = {
   activity: "idle", hasPending: false, talking: false,
@@ -144,5 +144,23 @@ describe("one-shots fall through once they have played", () => {
   it("cannot suppress the hot slump, which is not an entrance", () => {
     const input = { ...calm, tone: "hot" as const, suppress: "slump" };
     expect(resolvePetAnimation(input).oneShot).toBe(false);
+  });
+});
+
+describe("the sprite row and its mirror", () => {
+  it("does not swap the run row when it mirrors, because that cancels", () => {
+    // The bundled sheet's `runRight` row is drawn facing right and its `runLeft` row facing
+    // left, so pairing a row swap with `scaleX(-1)` renders a left-facing pet in *both*
+    // directions and the pet moonwalks when it runs right. The row must therefore be the
+    // same either way, with `flip` alone carrying the direction. This is the assertion that
+    // would have caught it: the previous expression lived in `Pet.tsx`'s JSX, where nothing
+    // in this node-environment suite could reach it, and it survived four reviews there.
+    expect(resolveSprite("run", false)).toEqual({ name: "runRight", flip: false });
+    expect(resolveSprite("run", true)).toEqual({ name: "runRight", flip: true });
+  });
+
+  it("leaves a non-directional row alone and mirrors it with the direction", () => {
+    expect(resolveSprite("idle", true)).toEqual({ name: "idle", flip: true });
+    expect(resolveSprite("slump", false)).toEqual({ name: "slump", flip: false });
   });
 });
