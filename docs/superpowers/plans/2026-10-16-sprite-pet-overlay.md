@@ -542,9 +542,12 @@ curl -fsSL -o LICENSE-openpets.txt \
 
 ```bash
 sips -g pixelWidth -g pixelHeight /tmp/mimo-pet-art/spritesheet.webp
+shasum -a 256 /tmp/mimo-pet-art/spritesheet.webp
 ```
 
-Expected: `pixelWidth: 1536`, `pixelHeight: 2288` — i.e. 8 columns × 192 and 11 rows × 208, the v2 grid.
+Expected: `pixelWidth: 1536`, `pixelHeight: 2288` — i.e. 8 columns × 192 and 11 rows × 208, the **v2** grid. This was verified against the pinned revision when the plan was written, so a v1 result here means the fetch did not come from the pinned revision: check `$OPENPETS_REV` before going further.
+
+Expected checksum: `c629f34bb7496f52757898e398f47623cdf57d65ddecce062cb03663806bb536`. This is what makes the pinned revision worth pinning — it is how anyone later confirms the committed binary is the bytes that revision served, rather than trusting that a URL still resolves to the same art.
 
 **If the height is 1872 instead, stop**: that is the v1 sheet, and it cannot gaze. The rest of this plan still works with it (see Review Focus 5), but say so rather than silently shipping an 11-row manifest against a 9-row image — ship `"rows": 9` and no `gaze` entry instead.
 
