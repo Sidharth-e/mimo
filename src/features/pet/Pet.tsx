@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import petJson from "../../assets/pets/mimo/pet.json";
 import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp";
 import type { GridPoint } from "../../lib/schemas";
@@ -9,9 +9,10 @@ import { aggregateTone, type Tone } from "../hud/tone";
 import { useSystemStats } from "../hud/useSystemStats";
 import { PetSprite, usePetStylesheet } from "./PetSprite";
 import { PET_SCALE } from "./keyframes";
-import { resolveLocomotion } from "./locomotion";
+import { GRID_MAX, resolveLocomotion } from "./locomotion";
 import { parsePetManifest } from "./manifest";
 import { resolvePetAnimation, resolveSprite } from "./state";
+import { useLegs } from "./useLegs";
 import { usePrefersReducedMotion } from "./useReducedMotion";
 
 const pet = parsePetManifest(petJson);
@@ -37,18 +38,40 @@ export function Pet() {
 
   const { data: liveCursor } = useCursorPosition(cursorVisible && mode === "following");
 
-  const previous = useRef<GridPoint | null>(null);
   const previousTone = useRef<Tone | null>(null);
+  const rigRef = useRef<HTMLDivElement | null>(null);
   const [spent, setSpent] = useState<string | null>(null);
+
+  // Where the pet actually *is*, in grid units, for the one caller that needs the truth rather
+  // than a target: `useLegs`'s cancel, which re-anchors a leg the pet has stopped mid-way
+  // through (spec §4.4). The rig anchors its **bottom-centre** on the coordinate, so those are
+  // the two coordinates read back — `x` is the box's horizontal centre (the `-translate-x-1/2`
+  // is inside `getBoundingClientRect`, so the box is already shifted) and `y` its bottom. Pixels
+  // convert back to grid on the same `0-1000` against the viewport that the rig's `%` resolves
+  // against. The measurement is the *clamped* one, which is right: the clamp is where the pet is
+  // drawn, and it is what a next leg would have to walk from. `null` when there is no rig.
+  // Callback-stable because it closes over a ref and nothing else, which lets `cancel` be
+  // stable too — an unstable `cancel` in a later effect's deps would re-fire it every render.
+  const measure = useCallback((): GridPoint | null => {
+    const box = rigRef.current?.getBoundingClientRect();
+    if (!box) return null;
+    return {
+      x: ((box.left + box.width / 2) / window.innerWidth) * GRID_MAX,
+      y: (box.bottom / window.innerHeight) * GRID_MAX,
+    };
+  }, []);
 
   // The query hands back `undefined` until it has a reading; `resolveLocomotion`
   // distinguishes only "a point" from "no point", so the two collapse to `null`.
-  const { target, travelling, facesLeft } = resolveLocomotion({
+  const { target } = resolveLocomotion({
     mode,
     pointer,
     liveCursor: liveCursor ?? null,
-    previous: previous.current,
   });
+
+  // Everything about *how* the pet gets there — the leg's duration, its facing, whether it is
+  // still walking, and where it stopped if the leg was cancelled — is the hook's (spec §5).
+  const legs = useLegs(target, { reducedMotion, measure });
 
   const tone = aggregateTone(stats);
   const choice = resolvePetAnimation({
@@ -57,14 +80,13 @@ export function Pet() {
     talking,
     tone,
     previousTone: previousTone.current,
-    travelling,
+    travelling: legs.travelling,
     suppress: spent,
   });
 
   useEffect(() => {
-    previous.current = target;
     previousTone.current = tone;
-  }, [target.x, target.y, tone]);
+  }, [tone]);
 
   // `spent` holds a one-shot that has already played, and it clears when that one-shot's
   // *trigger* falls — NOT when the ladder falls through, because the ladder falls through
@@ -96,7 +118,7 @@ export function Pet() {
   // the row per animation and lets `facesLeft` drive the mirror alone, inverted. Swapping the
   // row *and* mirroring cancelled, and the pet moonwalked rightward. That function's doc
   // comment carries the measurements and the one row the convention does not fit.
-  const sprite = resolveSprite(choice.name, facesLeft);
+  const sprite = resolveSprite(choice.name, legs.facesLeft);
 
   // The panel travels with the pet, so it is only shown where the pet *rests*: in
   // `following` and `pinned` the pet sits under the pointer, and a panel glued there would
@@ -140,7 +162,8 @@ export function Pet() {
     // The flip is unaffected — it lives on `PetSprite`'s own `scaleX(-1)`, not here — and
     // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
     <div
-      className="pointer-events-none fixed top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out duration-500"
+      ref={rigRef}
+      className="pointer-events-none fixed top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out"
       // The clamp is what makes "the pet is the pointer" survive the screen's edges, and it
       // is not optional. `clampPoint` holds the coordinate inside 0-1000, but **0 is a legal
       // coordinate**, and a feet-anchored pet at `top: 0` sits *entirely* above the window
@@ -158,8 +181,13 @@ export function Pet() {
       // coordinate it follows sits above its head or just off its flank, so `travelling` keeps
       // it running on the spot. That is the accepted price of never losing the indicator.
       style={{
-        "--x": `clamp(${PET_WIDTH / 2}px, ${target.x / 10}%, calc(100% - ${PET_WIDTH / 2}px))`,
-        "--y": `clamp(${PET_HEIGHT}px, ${target.y / 10}%, 100%)`,
+        "--x": `clamp(${PET_WIDTH / 2}px, ${legs.target.x / 10}%, calc(100% - ${PET_WIDTH / 2}px))`,
+        "--y": `clamp(${PET_HEIGHT}px, ${legs.target.y / 10}%, 100%)`,
+        // The leg's own duration, in place of the uncalibrated flat `duration-500` this used to
+        // carry: one speed (`PET_SPEED_PX_PER_S`) turns into a per-leg time, so a short hop is
+        // not a crawl and a cross-screen walk is not a sprint (spec §5.2-§5.3). The easing
+        // stays `ease-out` above — a taste call for a human eye, not a number to guess at (§10).
+        transitionDuration: `${legs.durationMs}ms`,
       } as React.CSSProperties}
     >
       <PetSprite
