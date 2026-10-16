@@ -51,6 +51,9 @@ describe("one keyframes block per animation", () => {
     // 1/N of every loop.
     expect(css).toContain("@keyframes pet-anim-idle {\n  0% { background-position: ");
     expect(css).toContain("\n  83.3333% { background-position: ");
+    // No branch emits an explicit `100%` keyframe: the end-of-animation value is meant to come
+    // from the class rule's static `background-position` (see "the resting frame" below), and a
+    // `100% {}` here would silently take that job back.
     expect(css).not.toContain("100% {");
   });
 
@@ -74,21 +77,55 @@ describe("one keyframes block per animation", () => {
 
 describe("iteration counts", () => {
   it("loops forever when iterations is absent", () => {
+    // Anchored on the line ending. A bare `toContain` matches the shorthand's prefix alone, so
+    // it would not notice tokens appended after it — and `animation` *is* a shorthand, so any
+    // trailing token silently changes the animation.
     expect(css).toContain(
-      "animation: pet-anim-idle calc(5500ms * var(--pet-slowdown, 1)) step-end infinite",
+      "animation: pet-anim-idle calc(5500ms * var(--pet-slowdown, 1)) step-end infinite;\n}",
     );
   });
 
   it("honours a declared iteration count", () => {
     expect(css).toContain(
-      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2 forwards",
+      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2;\n}",
+    );
+  });
+});
+
+describe("the resting frame", () => {
+  it("rests an infinite animation in its own rows, not on cell (0,0)", () => {
+    // `gaze` is 16 frames of row 9, so its last frame is index 15: row 10, column 7. The
+    // load-bearing term is the *y* one — this position is the value the UA synthesizes as
+    // `to`, so it is what a lap shows at the instant it crosses 100%; unset, that is cell
+    // (0,0), the idle row's first frame, flashed once per lap.
+    expect(css).toContain(
+      ".pet-anim-gaze {\n  background-position: calc(-192px * var(--pet-scale) * 7) calc(-208px * var(--pet-scale) * 10);",
+    );
+  });
+
+  it("rests a finite animation on its last frame, so the hold is the pose it ended on", () => {
+    // `greet` is 4 frames of row 3, so its last frame is (3, 3). Anchored on the rule opening
+    // because the identical position string also appears inside greet's own `@keyframes`
+    // block: this has to prove the value sits on the *class rule*, which is what the element
+    // shows once the animation ends and the shorthand's reset fill-mode holds nothing.
+    expect(css).toContain(
+      ".pet-anim-greet {\n  background-position: calc(-192px * var(--pet-scale) * 3) calc(-208px * var(--pet-scale) * 3);",
     );
   });
 });
 
 describe("externally driven animations", () => {
+  // `idle` is declared because the schema now requires it, and it is *also* zero-length here: a
+  // clocked `idle` would emit an `animation:` line and defeat this block's whole assertion. The
+  // fixture needs the key at all only because of that check — `gaze` alone no longer parses.
   const clockless = petStylesheet(
-    parsePetManifest({ ...pet, animations: { gaze: { row: 9, frames: 16, loopMs: 0 } } }),
+    parsePetManifest({
+      ...pet,
+      animations: {
+        idle: { row: 0, frames: 6, loopMs: 0 },
+        gaze: { row: 9, frames: 16, loopMs: 0 },
+      },
+    }),
     "/assets/pets/mimo/spritesheet.webp",
   );
 

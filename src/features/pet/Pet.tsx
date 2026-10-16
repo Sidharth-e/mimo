@@ -101,9 +101,10 @@ export function Pet() {
     // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
     // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` drops `0.95·H + 156 − H`
     // below the window's bottom edge: 114px of a 156px pet at this machine's ~832px-tall
-    // viewport, and most of the pet at any viewport under 3120px tall. Only the head shows, at
-    // rest, because `fit_to_primary_monitor` sizes the window to the monitor. `PointerCursor`
-    // got away with the same anchor only by being 40px tall.
+    // viewport, and more than half the pet on any viewport shorter than 1560px (the overflow is
+    // 156 − 0.05·H, so it falls to zero only at 3120px). Only the head shows, at rest, because
+    // `fit_to_primary_monitor` sizes the window to the monitor. `PointerCursor` got away with
+    // the same anchor only by being 40px tall.
     // Rejected alternatives, recorded so they are not re-proposed: raising `HOME_POINT.y`
     // fixes the home case alone and leaves the pet clipped whenever the pointer itself is
     // low, in both `follow` and `point_at`; `-translate-y-1/2` (centre anchor) still clips

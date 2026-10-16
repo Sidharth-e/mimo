@@ -20,8 +20,24 @@ export const petManifestSchema = z
     animations: z.record(z.string(), petAnimationSchema),
   })
   .superRefine((pet, ctx) => {
-    // Only checkable when the sheet's height is declared; an undeclared height is the
-    // spec's own manifest shape (spec §8.2) and must keep parsing.
+    // `IDLE_FALLBACK` is what every animation name a pet does not declare resolves to, so a pet
+    // without `idle` has no reachable steady state: `animationAt(pet, IDLE_FALLBACK)` returns
+    // null, `PetSprite` renders its fallback class anyway, and the sprite freezes on a single
+    // valid-looking cell, silently, because a frozen frame is a valid frame. Requiring the key
+    // here is what makes the fallback's guarantee real, and it is the check an author swapping
+    // in original art most needs. It is independent of `rows` and runs either way.
+    if (pet.animations.idle === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["animations", "idle"],
+        message: "every pet must declare `idle`, the fallback for unknown animation names",
+      });
+    }
+
+    // The second check is only possible when the sheet's height is declared; an undeclared
+    // height is the spec's own manifest shape (spec §8.2) and must keep parsing. It is a
+    // separate early return precisely so it cannot exempt the check above, which needs no
+    // geometry to fire.
     if (pet.rows === undefined) return;
     for (const [name, animation] of Object.entries(pet.animations)) {
       const { row } = frameOffset(pet, animation, animation.frames - 1);

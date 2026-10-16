@@ -57,6 +57,19 @@ describe("parsePetManifest", () => {
     expect(() => parsePetManifest(bad)).toThrow(ZodError);
   });
 
+  it("rejects a pet that does not declare idle, the fallback name", () => {
+    // `IDLE_FALLBACK` is what every undeclared animation name resolves to, so a pet without
+    // `idle` has no reachable steady state — and the failure is silent: `animationAt` returns
+    // null for it too, `PetSprite` still renders a class the stylesheet has no rule for, and the
+    // sprite freezes on cell (0,0), which looks like a perfectly good frame. Asserted with and
+    // without a declared `rows`, because the check is independent of the sheet's height.
+    const bad = { ...v2, animations: { greet: { row: 3, frames: 4, loopMs: 700 } } };
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
+    const badWithoutRows = { ...bad } as Record<string, unknown>;
+    delete badWithoutRows.rows;
+    expect(() => parsePetManifest(badWithoutRows)).toThrow(ZodError);
+  });
+
   it("accepts that same animation when no row count is declared", () => {
     const withoutRows = { ...v2 } as Record<string, unknown>;
     delete withoutRows.rows;

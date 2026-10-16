@@ -48,19 +48,25 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
     ).join("\n");
 
-    // A *finite* animation must hold its last keyframe, so the finite branch carries
-    // `forwards`. Without it the shorthand resets `animation-fill-mode` to `none`, and when
-    // the animation ends the element reverts to `background-position`'s initial value,
-    // `0% 0%` — cell (row 0, column 0), which is the `idle` row's *first frame*. Nothing
-    // else in the sheet sets `background-position`, so the revert is to that cell and not to
-    // any pose. The hot-machine slump (§10.4) is where it shows: `slump` is finite, the class
-    // does not change while the tone holds, and a finished animation does not restart — so
-    // the pet would *stand up*, motionless, instead of slumping where it is. Infinite loops
-    // never finish, so they take no fill and their emitted string is unchanged.
-    const fill = animation.iterations === undefined ? "" : " forwards";
+    // Every animated class rule states where the sprite *rests*: a static
+    // `background-position` set to the animation's last frame. Without it a finished finite
+    // animation reverts to `background-position`'s cascaded value — the initial `0% 0%`, cell
+    // (row 0, column 0), the `idle` row's first frame — so the hot slump (§10.4) would stand
+    // the pet up, motionless and never restarting, because the class does not change while the
+    // tone holds. `animation-fill-mode: forwards` does not repair that, and that is the trap:
+    // with no explicit `100%` keyframe the UA *synthesizes* `to` from this same cascaded value,
+    // so `forwards` holds exactly what `none` reverts to — behaviourally inert. Setting the
+    // value here is what makes the hold correct. It also fixes the infinite case: that
+    // synthesized `to` is what a lap shows at the instant it crosses `100%`, so unset, a
+    // `runRight` pet flashes the `idle` row's first frame once per lap. Consequence for the
+    // art: a finite animation holds its last frame, so its row must end on the held pose —
+    // hence `slump` declares five frames, ending on the deepest slump, not the row's eight
+    // that recover to upright (Task 3).
+    const rest = position(pet, animation, animation.frames - 1);
 
     rules.push(`.${animationClassName(name)} {
-  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"}${fill};
+  background-position: ${rest};
+  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"};
 }
 
 @keyframes ${animationClassName(name)} {

@@ -25,7 +25,11 @@ export function PetSprite({
   // class with no rule, so the element falls back to `background-position`'s initial value,
   // cell (row 0, column 0), which is a perfectly valid frame — but about keeping the pet
   // *looping*: without it the pet holds that one cell instead of breathing. `animationAt` is
-  // the boundary.
+  // the boundary, and the fallback is *guaranteed* to resolve rather than merely likely to:
+  // `petManifestSchema` rejects a pet that does not declare `idle` (Task 1), so `IDLE_FALLBACK`
+  // is never itself a miss. Without that schema check this line would hand
+  // `animationClassName` a name the stylesheet has no rule for — exactly the frozen-cell case
+  // above, and it would resolve silently.
   const resolved = animationAt(pet, animation) ? animation : IDLE_FALLBACK;
 
   return (
