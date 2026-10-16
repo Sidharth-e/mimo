@@ -1229,7 +1229,7 @@ First visible milestone (spec §11 phase 1): a pet at a fixed point in the stage
 **Interfaces:**
 - Consumes: `parsePetManifest`, `animationAt`, `IDLE_FALLBACK` (Task 1); `petStylesheet`, `animationClassName`, `PET_SCALE` (Task 2); `resolveLocomotion` (Task 5); `resolvePetAnimation` (Task 6); `aggregateTone` (Task 4); the bundled asset (Task 3); `activity` (Task 7).
 - Produces:
-  - `PetSprite({ pet, animation, flip }: { pet: PetManifest; animation: string; flip: boolean })` — falls back to `IDLE_FALLBACK` when the pet does not declare `animation`
+  - `PetSprite({ pet, animation, flip, onAnimationEnd }: { pet: PetManifest; animation: string; flip: boolean; onAnimationEnd?: () => void })` — falls back to `IDLE_FALLBACK` when the pet does not declare `animation`
   - `usePetStylesheet(pet, spritesheetUrl): void` — injects the generated CSS into the document once
   - `usePrefersReducedMotion(): boolean` — from `src/features/pet/useReducedMotion.ts`; the pet's own reduced-motion read, since the global kill rule is a scoped exception for this element (spec §10.5)
   - `Pet()` — the rig: sprite + panel
@@ -1311,8 +1311,10 @@ export function PetSprite({
       aria-hidden="true"
       className={`pet-sprite ${animationClassName(resolved)}`}
       style={{ transform: flip ? "scaleX(-1)" : undefined }}
-      // Only finite animations fire this; an `infinite` loop never does, so the idle
-      // and looping states cannot accidentally report themselves as finished.
+      // Only finite animations fire this, so an `infinite` loop never reports itself
+      // finished. Finiteness is not the same as being an entrance, though: the
+      // hot-machine slump is finite too (§10.4) and is a steady state, so the caller
+      // — not this element — decides which names count.
       onAnimationEnd={onAnimationEnd}
     />
   );
@@ -1430,7 +1432,14 @@ export function Pet() {
         pet={pet}
         animation={name}
         flip={facesLeft}
-        onAnimationEnd={() => setSpent(choice.name)}
+        // Report only a spent *one-shot*. `slump` is finite on both of its branches,
+        // but the hot-machine branch is a steady state (§10.4), so reporting it would
+        // set `spent` to "slump" while `choice.oneShot` stays false — the clearing
+        // effect above never re-runs, and the stale suppress then swallows the next
+        // error's slump entrance until some other one-shot happens to play.
+        onAnimationEnd={() => {
+          if (choice.oneShot) setSpent(choice.name);
+        }}
       />
     </div>
   );
@@ -1462,7 +1471,7 @@ Finally, verify reduced motion: System Settings → Accessibility → Display �
 - [ ] **Step 7: Commit**
 
 ```bash
-git add src/features/pet/PetSprite.tsx src/features/pet/Pet.tsx src/globals.css src/features/assistant/Assistant.tsx src/features/pet/manifest.test.ts
+git add src/features/pet/PetSprite.tsx src/features/pet/Pet.tsx src/features/pet/useReducedMotion.ts src/globals.css src/features/assistant/Assistant.tsx src/features/pet/manifest.test.ts
 git commit -m "feat: render the sprite pet and idle it in the stage"
 ```
 
