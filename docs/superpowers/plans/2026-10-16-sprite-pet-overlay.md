@@ -38,7 +38,7 @@ Two rules that override the per-task commands below wherever they disagree (ruli
 
 Five input classes the spec implies but no task's tests would otherwise cover. Each line names the behavior a reasonable person expects; the test that pins it is in the task named.
 
-1. **A manifest that disagrees with the actual art** — hand-authored pet sheets are the whole point of goal 6, so a `pet.json` naming a row the sheet does not have, or `frames: 0`, is a normal event, not a corrupt state. The app must fail loudly on a malformed manifest and degrade to `idle` on a missing animation, never emit a stylesheet that leaves a blank or crashing sprite. *(Task 1, Task 2)*
+1. **A manifest that disagrees with the actual art** — hand-authored pet sheets are the whole point of goal 6, so a `pet.json` naming a row the sheet does not have, or `frames: 0`, is a normal event, not a corrupt state. The app must fail loudly on a malformed manifest and degrade to `idle` on a missing animation, never emit a stylesheet that leaves a blank or crashing sprite. A sheet's height is the one piece of geometry a manifest could name a bad row from, so it is declared as `rows` and checked at parse; the bundled manifest's `rows` is pinned against the real image. *(Task 1, Task 3)*
 2. **`temperature: null`** on a machine with no readable sensor. It must drop out of the tone aggregate rather than count as `0` — otherwise every such machine reads as permanently calm and the pet never reacts. *(Task 4)*
 3. **The cursor poll returning `null`** while in `following` mode (no display server, or an invoke error). The pet must hold its last position or fall back home; it must not disappear or compute a `NaN` into a CSS custom property. *(Task 5)*
 4. **An out-of-range `GridPoint` from Rust** (`x > 1000`, or negative). Position must clamp to the stage so the pet cannot be flung off-screen by a bad coordinate. *(Task 5)*
@@ -60,11 +60,16 @@ mimo has no test runner; the manifest loader is the first thing worth testing, s
 - Consumes: nothing.
 - Produces:
   - `type PetAnimation = { row: number; frames: number; loopMs: number; iterations?: number }`
-  - `type PetManifest = { id: string; displayName: string; spritesheet: string; frameWidth: number; frameHeight: number; columns: number; animations: Record<string, PetAnimation> }`
-  - `parsePetManifest(json: unknown): PetManifest` — throws `ZodError` on a malformed manifest
+  - `type PetManifest = { id: string; displayName: string; spritesheet: string; frameWidth: number; frameHeight: number; columns: number; rows?: number; animations: Record<string, PetAnimation> }`
+  - `parsePetManifest(json: unknown): PetManifest` — throws `ZodError` on a malformed manifest, and on an animation that runs past a declared `rows`
   - `animationAt(pet: PetManifest, name: string): PetAnimation | null` — `null` when absent, so callers fall back
   - `frameOffset(pet: PetManifest, animation: PetAnimation, index: number): { row: number; column: number }` — row-major, wrapping into the row below
   - `IDLE_FALLBACK = "idle"`
+
+Two notes on the shape, both ruled in the execution ledger:
+
+- **`rows` is optional, and it is what makes Review Focus 1 detectable.** The manifest already declares every other piece of geometry; the sheet's *height* was the one it did not, and it is the fact that decides whether a hand-authored `row` points at real art. Declared, an animation running past the last row fails loudly at parse. Absent, the manifest keeps the spec's own documented shape (§8.2) and no check runs — so the bundled `pet.json` declares it (Task 3) and a hand-authored pet inherits it by copying that file.
+- **`loopMs` accepts `0`** (spec §8.2's gaze entry): `0` means "not clock-driven — the frame is chosen externally", not "invalid". The generator's `loopMs === 0` branch is Task 2's.
 
 - [ ] **Step 1: Add Vitest**
 
@@ -90,7 +95,8 @@ Create `src/features/pet/manifest.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
-import { animationAt, frameOffset, parsePetManifest } from "./manifest";
+import { ZodError } from "zod";
+import { IDLE_FALLBACK, animationAt, frameOffset, parsePetManifest } from "./manifest";
 
 const v2 = {
   id: "mimo-pet",
@@ -99,6 +105,7 @@ const v2 = {
   frameWidth: 192,
   frameHeight: 208,
   columns: 8,
+  rows: 11,
   animations: {
     idle: { row: 0, frames: 6, loopMs: 5500 },
     greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
@@ -111,19 +118,38 @@ describe("parsePetManifest", () => {
     expect(parsePetManifest(v2).animations.idle.frames).toBe(6);
   });
 
+  it("accepts loopMs: 0, which is not clock-driven", () => {
+    const pet = parsePetManifest(v2);
+    expect(pet.animations.gaze.loopMs).toBe(0);
+    expect(pet.animations.gaze).toEqual({ row: 9, frames: 16, loopMs: 0 });
+  });
+
   it("rejects frames: 0", () => {
     const bad = { ...v2, animations: { idle: { row: 0, frames: 0, loopMs: 100 } } };
-    expect(() => parsePetManifest(bad)).toThrow();
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
   });
 
   it("rejects a missing columns field", () => {
-    const { columns, ...bad } = v2;
-    expect(() => parsePetManifest(bad)).toThrow();
+    const bad = { ...v2 } as Record<string, unknown>;
+    delete bad.columns;
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
   });
 
   it("rejects a non-integer row", () => {
     const bad = { ...v2, animations: { idle: { row: 1.5, frames: 6, loopMs: 100 } } };
-    expect(() => parsePetManifest(bad)).toThrow();
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
+  });
+
+  it("rejects an animation whose last frame runs off a declared sheet", () => {
+    // gaze spans rows 9-10, so a sheet declaring 10 rows (0-9) cannot hold it.
+    const bad = { ...v2, rows: 10 };
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
+  });
+
+  it("accepts that same animation when no row count is declared", () => {
+    const withoutRows = { ...v2 } as Record<string, unknown>;
+    delete withoutRows.rows;
+    expect(parsePetManifest(withoutRows).rows).toBeUndefined();
   });
 });
 
@@ -134,6 +160,11 @@ describe("animationAt", () => {
 
   it("returns null for an undeclared animation, so the caller can fall back", () => {
     expect(animationAt(parsePetManifest(v2), "slump")).toBeNull();
+  });
+
+  it("names the animation a caller falls back to, and it is always declared", () => {
+    expect(IDLE_FALLBACK).toBe("idle");
+    expect(animationAt(parsePetManifest(v2), IDLE_FALLBACK)).not.toBeNull();
   });
 });
 
@@ -172,23 +203,40 @@ import { z } from "zod";
 export const petAnimationSchema = z.object({
   row: z.number().int().min(0),
   frames: z.number().int().min(1),
-  loopMs: z.number().int().min(1),
+  loopMs: z.number().int().min(0),
   iterations: z.number().int().min(1).optional(),
 });
 export type PetAnimation = z.infer<typeof petAnimationSchema>;
 
-export const petManifestSchema = z.object({
-  id: z.string().min(1),
-  displayName: z.string().min(1),
-  spritesheet: z.string().min(1),
-  frameWidth: z.number().int().min(1),
-  frameHeight: z.number().int().min(1),
-  columns: z.number().int().min(1),
-  animations: z.record(z.string(), petAnimationSchema),
-});
+export const petManifestSchema = z
+  .object({
+    id: z.string().min(1),
+    displayName: z.string().min(1),
+    spritesheet: z.string().min(1),
+    frameWidth: z.number().int().min(1),
+    frameHeight: z.number().int().min(1),
+    columns: z.number().int().min(1),
+    rows: z.number().int().min(1).optional(),
+    animations: z.record(z.string(), petAnimationSchema),
+  })
+  .superRefine((pet, ctx) => {
+    // Only checkable when the sheet's height is declared; an undeclared height is the
+    // spec's own manifest shape (spec §8.2) and must keep parsing.
+    if (pet.rows === undefined) return;
+    for (const [name, animation] of Object.entries(pet.animations)) {
+      const { row } = frameOffset(pet, animation, animation.frames - 1);
+      if (row >= pet.rows) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["animations", name],
+          message: `runs to row ${row}, past the declared ${pet.rows}-row sheet`,
+        });
+      }
+    }
+  });
 export type PetManifest = z.infer<typeof petManifestSchema>;
 
-/** Animated when a requested animation is not declared by this pet. */
+/** Played when a requested animation is not declared by this pet. */
 export const IDLE_FALLBACK = "idle";
 
 export function parsePetManifest(json: unknown): PetManifest {
@@ -199,6 +247,7 @@ export function animationAt(pet: PetManifest, name: string): PetAnimation | null
   return pet.animations[name] ?? null;
 }
 
+/** `index` must be within `[0, animation.frames)` — callers modulo it; `frames` is carried, not consulted. */
 export function frameOffset(
   pet: PetManifest,
   animation: PetAnimation,
@@ -209,10 +258,12 @@ export function frameOffset(
 }
 ```
 
+Two details worth stating: the row check reuses `frameOffset` rather than re-deriving the last row with its own arithmetic, so the validator and the renderer cannot disagree about where an animation ends; and `superRefine` sits on the object rather than on `petAnimationSchema` because only the parent knows `columns` and `rows`.
+
 - [ ] **Step 5: Run the test to verify it passes**
 
 Run: `pnpm test`
-Expected: PASS, 9 tests.
+Expected: PASS, 13 tests.
 
 - [ ] **Step 6: Commit**
 
@@ -482,7 +533,7 @@ sips -g pixelWidth -g pixelHeight /tmp/mimo-pet-art/spritesheet.webp
 
 Expected: `pixelWidth: 1536`, `pixelHeight: 2288` — i.e. 8 columns × 192 and 11 rows × 208, the v2 grid.
 
-**If the height is 1872 instead, stop**: that is the v1 sheet, and it cannot gaze. The rest of this plan still works with it (see Review Focus 5), but say so rather than silently shipping an 11-row manifest against a 9-row image.
+**If the height is 1872 instead, stop**: that is the v1 sheet, and it cannot gaze. The rest of this plan still works with it (see Review Focus 5), but say so rather than silently shipping an 11-row manifest against a 9-row image — ship `"rows": 9` and no `gaze` entry instead.
 
 - [ ] **Step 3: Copy the art in and write the manifest**
 
@@ -502,6 +553,7 @@ Create `src/assets/pets/mimo/pet.json` (values from spec §8.2):
   "frameWidth": 192,
   "frameHeight": 208,
   "columns": 8,
+  "rows": 11,
   "animations": {
     "idle": { "row": 0, "frames": 6, "loopMs": 5500 },
     "runRight": { "row": 1, "frames": 8, "loopMs": 1060 },
@@ -528,14 +580,20 @@ prototype art only and to be replaced by original art. Note that
 Run: `pnpm test`
 Expected: PASS — the existing suite is unaffected.
 
-Then add one test to `src/features/pet/manifest.test.ts` that pins the real
+Then add two tests to `src/features/pet/manifest.test.ts` that pin the real
 asset, so a hand-edited `pet.json` cannot silently drift out of the sheet's
 bounds (Review Focus 1):
 
 ```ts
 import bundledPet from "../../assets/pets/mimo/pet.json";
 
+it("declares its sheet's height, so the schema can check it", () => {
+  expect(parsePetManifest(bundledPet).rows).toBe(11);
+});
+
 it("the bundled manifest stays inside a v2 sheet's grid", () => {
+  // `rows: 11` is what the schema checks; this pins it against the real image,
+  // which the schema cannot see.
   const pet = parsePetManifest(bundledPet);
   for (const animation of Object.values(pet.animations)) {
     const last = frameOffset(pet, animation, animation.frames - 1);
