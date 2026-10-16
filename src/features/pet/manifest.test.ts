@@ -1,0 +1,67 @@
+import { describe, expect, it } from "vitest";
+import { animationAt, frameOffset, parsePetManifest } from "./manifest";
+
+const v2 = {
+  id: "mimo-pet",
+  displayName: "Mimo",
+  spritesheet: "spritesheet.webp",
+  frameWidth: 192,
+  frameHeight: 208,
+  columns: 8,
+  animations: {
+    idle: { row: 0, frames: 6, loopMs: 5500 },
+    greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
+    gaze: { row: 9, frames: 16, loopMs: 1000 },
+  },
+};
+
+describe("parsePetManifest", () => {
+  it("accepts a well-formed manifest", () => {
+    expect(parsePetManifest(v2).animations.idle.frames).toBe(6);
+  });
+
+  it("rejects frames: 0", () => {
+    const bad = { ...v2, animations: { idle: { row: 0, frames: 0, loopMs: 100 } } };
+    expect(() => parsePetManifest(bad)).toThrow();
+  });
+
+  it("rejects a missing columns field", () => {
+    const bad = { ...v2 } as Record<string, unknown>;
+    delete bad.columns;
+    expect(() => parsePetManifest(bad)).toThrow();
+  });
+
+  it("rejects a non-integer row", () => {
+    const bad = { ...v2, animations: { idle: { row: 1.5, frames: 6, loopMs: 100 } } };
+    expect(() => parsePetManifest(bad)).toThrow();
+  });
+});
+
+describe("animationAt", () => {
+  it("returns the animation when declared", () => {
+    expect(animationAt(parsePetManifest(v2), "idle")?.row).toBe(0);
+  });
+
+  it("returns null for an undeclared animation, so the caller can fall back", () => {
+    expect(animationAt(parsePetManifest(v2), "slump")).toBeNull();
+  });
+});
+
+describe("frameOffset", () => {
+  it("walks a single-row animation along its row", () => {
+    const pet = parsePetManifest(v2);
+    expect(frameOffset(pet, pet.animations.idle, 2)).toEqual({ row: 0, column: 2 });
+  });
+
+  it("wraps a 16-frame strip starting at row 9 into row 10", () => {
+    const pet = parsePetManifest(v2);
+    expect(frameOffset(pet, pet.animations.gaze, 7)).toEqual({ row: 9, column: 7 });
+    expect(frameOffset(pet, pet.animations.gaze, 8)).toEqual({ row: 10, column: 0 });
+    expect(frameOffset(pet, pet.animations.gaze, 15)).toEqual({ row: 10, column: 7 });
+  });
+
+  it("starts at the animation's own row and column 0", () => {
+    const pet = parsePetManifest(v2);
+    expect(frameOffset(pet, pet.animations.greet, 0)).toEqual({ row: 3, column: 0 });
+  });
+});
