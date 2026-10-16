@@ -34,7 +34,7 @@ Five input classes the spec implies but no task's tests would otherwise cover. E
 1. **A window narrower than the pet** — `window.innerWidth` below `PET_WIDTH` (or a future `PET_SCALE` that makes it so). The safe box inverts (min > max), and a wander target drawn from it must still be a usable in-range point, never a `NaN` in a CSS custom property or a target the clamp cannot resolve. *(test: Task 1, `safeBoxX`)*
 2. **An idle reading that is unknown rather than zero** — no OS implementation, or the first second after launch before the query resolves. Unknown must park the pet; reading it as "away" roams the pet around a working user, which is the spec's anti-goal number one. *(test: Task 1, `resolvePresence`; the hook half — `undefined` → `null` — is types plus checklist item 3, because hooks are unverifiable in this suite)*
 3. **An explicit gesture arriving while the assistant is busy or the pet is latched off** — the hold row must not resurrect a latched-hidden pet, and must not be reordered by a later refactor. *(test: Task 1, `resolvePresence`)*
-4. **A cancel mid-leg** — the tone goes hot, or a confirmation arrives, while the pet is walking. It must stop where it stands rather than keep gliding with a pose on, and the *next* leg must start from the truth. `measure()` returning `null` (unmounted, or no layout) must not throw or write a `NaN`. *(test: Task 1 pins the direction decision that survives a cancel, `facingFor`; the freeze itself is a DOM read and a timer — Task 4 states plainly that it has no automated test, and checklist item 9 exercises it)*
+4. **A cancel mid-leg** — the tone goes hot, or a confirmation arrives, while the pet is walking. It must stop where it stands rather than keep gliding with a pose on, and the *next* leg must start from the truth. `measure()` returning `null` (unmounted, or no layout) must not throw or write a `NaN`. *(tests: Task 1 pins the direction decision that survives a cancel, `facingFor`; Task 5's `freezesLegOnLeave` pins which presences cancel at all — its row-6 case is this line's hot tone, and its row-7 case is the `⌃⌥D` that must not cancel. The freeze itself is a DOM read and a timer, which this suite cannot run: Task 4 states plainly that it has no automated test, and checklist item 9 exercises it)*
 5. **A leg shorter than the floor** — a pointer sample two grid units from the last one, or a wander target that lands on the pet. It must not produce a zero-duration transition (a snap) or a division by zero, and it must not flip the mirror. *(test: Task 1, `legDurationMs` and `facingFor`)*
 
 ---
@@ -341,14 +341,56 @@ git commit -m "refactor: a walk is a leg with a duration, not a render flag"
 
 **Files:**
 - Create: `src/features/pet/useWander.ts`
+- Modify: `src/features/pet/presence.ts` (add `freezesLegOnLeave`)
+- Modify: `src/features/pet/presence.test.ts` (the cases for it)
 - Modify: `src/features/pet/Pet.tsx` (draw a target while roaming; use it as the leg target)
 - Modify: `src/features/pet/Pet.tsx` (cancel a leg when presence leaves roaming)
 
 **Interfaces:**
-- Consumes: `wanderTarget`, `legDurationMs`, `DWELL_MIN_MS`, `DWELL_MAX_MS` from `./presence` (Task 1); `HOME_POINT` from `../assistant/store`.
-- Produces: `useWander(active: boolean, opts: { halfWidthPx: number; random?: () => number }): GridPoint | null`
+- Consumes: `wanderTarget`, `legDurationMs`, `DWELL_MIN_MS`, `DWELL_MAX_MS`, `freezesLegOnLeave` from `./presence`; `HOME_POINT` from `../assistant/store`.
+- Produces:
+  - `useWander(active: boolean, opts: { halfWidthPx: number; random?: () => number }): GridPoint | null`
+  - `freezesLegOnLeave(input: PresenceInput): boolean` in `./presence` (Step 1–2)
 
-- [ ] **Step 1: Implement the hook**
+- [ ] **Step 1: Write the failing test for `freezesLegOnLeave` in `presence.test.ts`**
+
+§4.4's cancel rule cannot be expressed on a `Presence` value: `parked` is four different rows of §4's table (2, 3, 4 and 7), and only some of them stop the pet where it stands. So the rule is a second pure function over **the same input object** `resolvePresence` takes, living beside it:
+
+```ts
+export function freezesLegOnLeave(input: PresenceInput): boolean
+```
+
+It answers one question — when presence leaves `roaming`, is there a leg that must be cancelled? — and the answer is §4.4's rows plus §4.3's hot case, and nothing else:
+
+| §4 row | presence | cancels | why |
+|---|---|---|---|
+| 1 `!cursorVisible` | `hidden` | **no** | §6.1: the exit run is this row's own gesture — cancelling it freezes the pet mid-screen |
+| 2 `idleSeconds === null` | `parked` | no | the pet is going home and is not gliding |
+| 3 `mode !== "docked"` | `parked` | **yes** | §4.4: the pointer replaces the wander target, and the new leg must start from where the pet actually is |
+| 4 `busy` | `parked` | **yes** | §4.4's own case: the pose and the motion must agree |
+| 5 `reducedMotion` | `parked` | no | it never walks (§7.4), so no leg can be in flight |
+| 6 `tone === "hot"` | `halted` | **yes** | §4.3 / §10.4: stop where you stand and slump — `Review Focus 4` |
+| 7 explicit gesture within `EXPLICIT_HOLD_S` | `parked` | **no** | §7.5: `⌃⌥D` is "come here now" — the pet must walk home, not freeze |
+| 8 `idleSeconds < AWAY_AFTER_S` | `aside` | **no** | §6.1: same as row 1, the exit run owns this leg |
+| 9 otherwise | `roaming` | no | there is no leave |
+
+Write one case per row, in that order, using the same helpers the existing `resolvePresence` cases use:
+
+- rows 1, 2, 5, 7, 8, 9 → `false`; rows 3, 4, 6 → `true`.
+- a row 7 hold **and** row 4 `busy` both present → `true` (row 4 is above row 7; §4's table is precedence, not a list of alternatives).
+- row 3 **and** row 6 both present → `true`, pinning that the predicate is read in ladder order rather than as "any matching row".
+
+Run: `pnpm exec vitest run src/features/pet/presence.test.ts`
+Expected: FAIL — `freezesLegOnLeave` is not exported.
+
+- [ ] **Step 2: Implement `freezesLegOnLeave` in `presence.ts`**
+
+Put it directly after `resolvePresence` and walk §4's rows in the same order, returning at the first match, so the two functions cannot drift apart. Return `false` for rows 8 and 9 — the away rule and wandering own their own legs. Doc-comment the four "no" rows that look wrong at a glance (1, 2, 5, 7), each naming the section that explains it; a reader will otherwise "fix" row 7 into a cancel and break `⌃⌥D`. **The function answers a question about a transition; the caller owns the gate.**
+
+Run: `pnpm exec vitest run src/features/pet/presence.test.ts`
+Expected: PASS.
+
+- [ ] **Step 3: Implement the hook — `useWander.ts`**
 
 - `active` false → clear both timers and return `null`.
 - On `active` turning true → draw immediately (`wanderTarget(from = HOME_POINT, …)`) so the pet walks *in* on arrival rather than standing at home first.
@@ -357,9 +399,9 @@ git commit -m "refactor: a walk is a leg with a duration, not a render flag"
 - `random` is injectable and defaults to `Math.random`, so a future test can drive it.
 - Clear both timers on unmount.
 
-- [ ] **Step 2: Wire it into `Pet.tsx`**
+- [ ] **Step 4: Wire it into `Pet.tsx`**
 
-- `const presence = resolvePresence({ … })` — the first call site of Task 1's policy. `busy` is the pose ladder's own "not idle" condition (base spec §10.2): if `Pet.tsx` already computes it as one expression, name it `const busy = …` and pass it; if the three inputs are spread across the ladder call, extract them into that one local rather than duplicating the condition. `idleSeconds` comes from `useInputIdleSeconds(true)`; `explicitRequestMsAgo` is `requestedAt === null ? null : Date.now() - requestedAt`.
+- `const presence = resolvePresence({ … })` — the first call site of Task 1's policy. Build the input **once as one object** (`const presenceInput: PresenceInput = { … }`) and pass it to both `resolvePresence` and `freezesLegOnLeave`: two calls to two functions reading two differently-built inputs is how the ladder and the cancel rule drift apart. `busy` is the pose ladder's own "not idle" condition (base spec §10.2): if `Pet.tsx` already computes it as one expression, name it `const busy = …` and pass it; if the three inputs are spread across the ladder call, extract them into that one local rather than duplicating the condition. `idleSeconds` comes from `useInputIdleSeconds(true)`; `explicitRequestMsAgo` is `requestedAt === null ? null : Date.now() - requestedAt`.
 - `const wander = useWander(presence === "roaming", { halfWidthPx: PET_WIDTH / 2 })`.
 - The leg target becomes, in this order (and this order is the spec's §4.3 and §6.2, so do not re-derive it):
   - `"halted"` → **the target it already had** (§4.3: a hot machine stops the pet where it stands; a new target here would walk it home and that is a bug the cancel step below only papers over). Keep it in a ref beside the previous presence.
@@ -368,18 +410,21 @@ git commit -m "refactor: a walk is a leg with a duration, not a render flag"
   - `"parked"` while following or pinned → the `resolveLocomotion` target, which is the pointer: it must still win, and it is not a "home".
   - `"aside"`, `"hidden"`, `"leaving"`, `"arriving"` → the exit leg, which is Task 6's override; until Task 6 lands they fall through to `HOME_POINT`.
   Keep the `resolveLocomotion` call — do not delete it, and do not let it be dead code for the docked case, which is what the last two lines say.
-- **Cancel on leaving roaming** (spec §4.4): an effect that calls `legs.cancel()` when `presence` leaves `"roaming"` and the leg was in flight. This is what stops a hot machine gliding with the slump on. Use a ref of the previous presence so it fires on the transition only, and comment that the hot case is the reason (`Review Focus 4`).
+- **Cancel on leaving roaming** (spec §4.4): an effect that calls `legs.cancel()` when `freezesLegOnLeave(presenceInput)` is true and a leg was in flight. The predicate is `presence.ts`'s — do not inline row conditions here, and do not re-derive the hold. Use a ref of the previous presence so it fires on the transition only, and comment that the hot case is the reason (`Review Focus 4`).
+  **Two of its `false` rows look like omissions and are not**, so comment each with its section:
+  - §6.1's exit run — `hidden` and `aside` own the leg that carries the pet off the edge (Task 6). A cancel in the same commit freezes the pet where it stands; `exitPoint` is absolute in `x`, so no second exit leg is ever committed and Task 6's timer then culls a pet that never moved.
+  - §7.5's `⌃⌥D` — the hold's parked row is the come-here-now, and cancelling it would freeze the pet instead of walking it home.
 - **`⌃⌥D` needs no case here** (spec §7.5): `dock()` stamps `requestedAt` (Task 2), so the hold parks the pet — and a parked pet's target is `HOME_POINT`, which is the "come here now" the user asked for. When the hold expires, `presence` returns to `"roaming"` and this hook draws a **fresh** target, which is the "waits a beat, resumes wandering" — the beat is the hold. Write that in a comment: the absence of a `⌃⌥D` branch looks like an oversight and is not one.
 
-- [ ] **Step 3: Verify**
+- [ ] **Step 5: Verify**
 
 Run: `pnpm test && pnpm exec tsc --noEmit`
-Expected: PASS.
+Expected: PASS, with the suite **higher** than before this task (Step 1 added cases and removed none).
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add src/features/pet/useWander.ts src/features/pet/Pet.tsx
+git add src/features/pet/useWander.ts src/features/pet/presence.ts src/features/pet/presence.test.ts src/features/pet/Pet.tsx
 git commit -m "feat: the pet roams while the user is away"
 ```
 
@@ -392,29 +437,45 @@ git commit -m "feat: the pet roams while the user is away"
 - Modify: `src/features/pet/Pet.tsx` (replace `if (!cursorVisible) return null`; the conditional clamp; the exit/entrance targets)
 
 **Interfaces:**
-- Consumes: `exitSide`, `exitPoint`, `legDurationMs`, `Side` from `./presence` (Task 1).
+- Consumes: `exitSide`, `exitPoint`, `legDurationMs` from `./presence` (Task 1).
 - Produces:
   - `type VisibilityPhase = "in" | "leaving" | "out" | "arriving"`
-  - `usePetVisibility(opts: { wantVisible: boolean; side: Side; legMs: number; reducedMotion: boolean }): { phase: VisibilityPhase; side: Side }`
+  - `usePetVisibility(opts: { wantVisible: boolean; legMs: number; reducedMotion: boolean }): { phase: VisibilityPhase }`
+
+  The hook takes and returns **no side**: the phase machine does not need one, and the frozen side lives in the
+  caller's pre-exit anchor ref (Step 2), which is the one place it can be frozen without lagging a render behind
+  the prop it froze. Two owners would be one too many, and the hook's copy would be the stale one.
 
 - [ ] **Step 1: Implement the hook**
 
 The phase machine of spec §6.2:
 
-- `in` + `wantVisible` false → `leaving`, freezing `side` at that moment.
+- `in` + `wantVisible` false → `leaving`.
 - `leaving` → timer of `legMs + slack` → `out`. **A timer, not `transitionend`** (spec §6.3): the app ships WebKit, which has never executed this mechanism, and a transition that silently does not fire would leave the pet frozen half-off-screen.
 - `out` + `wantVisible` true → `arriving` → timer → `in`.
 - **From any phase, `wantVisible` true wins immediately** — the failsafe: `⌃⌥H` / `⌃⌥D` / `⌃⌥F` / `⌃⌥P` must recover the pet even if a timer never fired.
 - `reducedMotion` → `leaving`/`arriving` are skipped entirely: `in` ↔ `out` in one step (§7.4).
+- **`legMs` is read when a transition arms its timer, not in the effect's dependency list.** The value measured at the moment the exit began is the correct one; a later render passing a different `legMs` must not re-arm the leaving timer shorter and cull the pet mid-run.
 - Clear the timer on unmount and on every transition.
 
 - [ ] **Step 2: Wire it into `Pet.tsx`**
 
 - `const wantVisible = cursorVisible && presence !== "aside";`
-- `const exiting = exitSide(legs.target.x)`; `const exitLeg = exitPoint(exiting, legs.target, { windowWidth: window.innerWidth, halfWidthPx: PET_WIDTH / 2 })`; `const legMs = legDurationMs(legs.target, exitLeg, window.innerWidth)`.
-- `const { phase } = usePetVisibility({ wantVisible, side: exiting, legMs, reducedMotion })`.
-- **Render nothing only in `out`**: `if (phase === "out") return null;`.
+- **The exit geometry is computed from the last in-range target, never from the leg's live target.** Once `leaving` starts, the leg's target *is* `exitLeg`, so `legDurationMs(legs.target, exitLeg, …)` collapses to `MIN_LEG_MS` (120ms) and the phase machine culls the pet mid-run. Hold the pet's last in-range position in a ref — updated only while `phase === "in"` — and compute every piece of the exit from it:
+
+  ```ts
+  const anchor = useRef(legs.target);
+  if (phase === "in") anchor.current = legs.target; // the freeze: stops moving with the leg
+  const exiting = exitSide(anchor.current.x);
+  const exitLeg = exitPoint(exiting, anchor.current, { windowWidth: window.innerWidth, halfWidthPx: PET_WIDTH / 2 });
+  const legMs = legDurationMs(anchor.current, exitLeg, window.innerWidth);
+  ```
+
+  Reading `window.innerWidth` here is safe: the read precedes the commit that writes the position, which is the condition Task 4 established. `anchor.current` also pins the side — it stops updating the moment the exit begins, so a pet that runs off the right edge cannot flip to the left mid-run. `exitPoint` is absolute in `x`, so recomputing it during `leaving` is a no-op rather than a creep.
+- `const { phase } = usePetVisibility({ wantVisible, legMs, reducedMotion });`
+- **Render nothing only in `out`**: `if (phase === "out") return null;`. Task 7 turns this into a conditional around the rig rather than an early return — the bubble outlives the pet (spec §9) — so keep it as one statement with a comment naming that, and do not pre-build Task 7's split.
 - The leg target while `phase` is `"leaving"` is `exitLeg` (an out-of-range coordinate — this is the only place one is allowed); while `"arriving"`, the first render must be `exitLeg` and the next the presence target, so the transition carries the pet *in* rather than from wherever the browser last painted (spec §6.4; the two-frame ordering is the fiddly part — a `useState` set in an effect is enough).
+- The `arriving` timer reuses `legMs`. The entrance distance can differ from the exit's, because the pet is roaming and its new target is wherever it wandered to; the slack is what absorbs that, and a pet that appears before it has finished walking in is the symptom to look for (checklist item 6).
 - **The clamp is conditional**: on the rig, `--x` is `clamp(…)` normally and the bare `x%` during `leaving` and `arriving`. Keep `--y`'s clamp in every phase — the pet leaves sideways, never vertically. Comment the pair, because an unconditional clamp here reads like an oversight and silently breaks the exit.
 - The pet's pose during these legs needs no new rung: the target changes by a large distance, so `useLegs` reports `travelling` and the ladder plays `run` (base spec §10.2 row 8).
 
@@ -452,10 +513,12 @@ The layout half of the increment: lift the coordinate so two elements can read i
 - [ ] **Step 2: Move the coordinate up and re-anchor the bubble**
 
 - `Pet` renders one `fixed inset-0 pointer-events-none` wrapper carrying `--x` and `--y` in its `style`, and the rig becomes its child (`absolute top-(--y) left-(--x) …`, transform and transition unchanged). The wrapper owns the coordinate because the bubble needs it too. Its `inset-0` does not change what the clamps resolve against — `100%` was the viewport and still is.
+- **Move `--x` and `--y` exactly as Task 6 left them.** `--x` is `clamp(…)` normally and the bare `x%` during `leaving`/`arriving`; `--y` is clamped in every phase. Do not rewrite the expression as a fresh unconditional clamp: that silently breaks the exit, because a clamped target stops the pet short of the edge while the phase machine still culls it on its timer. Move Task 6's two comments on the pair with them. This is the one line of Task 6's work that this task can destroy without noticing.
 - The bubble is a sibling of the rig inside that wrapper, positioned above the sprite's box: `bottom` anchored at `var(--y)` (the pet's feet) plus the pet's height, or equivalently `top` at the same coordinate with a negative offset — pick whichever reads shorter and comment it, because the rig's bottom-centre anchor is the thing that makes the arithmetic non-obvious.
 - Horizontally it is clamped inside the window:
   `left: clamp(8px, calc(var(--x) - 130px), calc(100% - 268px))` for a 260px bubble with an 8px gutter each side. `--x` is already a length (`clamp(72px, x%, calc(100% - 72px))`), so this composes. Give the bubble `w-[260px]` and let it wrap.
 - **The bubble's visibility is its own** (spec §9): it renders whenever `bubble` is non-null, anchored above the pet when the pet is rendered and at the window's bottom-centre (`bottom-28 left-1/2 -translate-x-1/2`, today's non-pinned anchor) when the pet is absent. This preserves today's behaviour — `Assistant` renders it regardless of `cursorVisible` — which moving it into the rig would otherwise delete. Keep `role="status"` and `BUBBLE_TTL_MS` unchanged.
+- **Task 6's `if (phase === "out") return null;` becomes a conditional around the rig — not an early return.** The bubble outlives the pet (spec §9: a message must never be lost to the pet's absence, and the latch is absolute, §4 row 1), so `phase === "out"` renders the wrapper with no rig inside it and the bubble in its window-anchored position. An early `return null` here is the exact regression §9 was written to prevent, and it would look deliberate.
 - `Assistant.tsx` drops its `<SpeechBubble />`.
 
 - [ ] **Step 3: Give the panel its second home**
@@ -517,7 +580,7 @@ Change its status line from "design, awaiting approval" to record that it was ap
 - [ ] **Step 4: Final full evidence**
 
 Run: `pnpm test && pnpm exec tsc --noEmit && cargo check --manifest-path src-tauri/Cargo.toml`
-Expected: all green. Record the test count in the commit body; it is expected to be lower than the 81 this branch started with, because Task 4 deleted the `travelling`/`facesLeft` cases in `locomotion.test.ts` and Tasks 1–2 added more than they removed.
+Expected: all green. Record the test count in the commit body. It is expected to be **higher** than the 81 this branch started with — Tasks 1–2 added far more than Task 4 removed (its four `locomotion.test.ts` cases, for the `travelling`/`facesLeft` outputs this plan deletes). The count at Task 4's close was 124.
 
 - [ ] **Step 5: Commit**
 
