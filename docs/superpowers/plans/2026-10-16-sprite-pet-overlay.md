@@ -22,9 +22,17 @@
 - **`prefers-reduced-motion`:** the pet is a scoped exception to the global kill rule; roaming is disabled for those users (spec §10.5).
 - **`ignore_cursor_events` keeps exactly one owner** — `useAssistant.ts`'s `setInteractive(open || hasPending)`. The pet adds no second writer in phases 1–3 (spec §9).
 - **Primary monitor only.** `fit_to_primary_monitor` sizes the assistant window to one display (spec §8.1).
-- **Tone thresholds are shared, not duplicated:** `WARN_PERCENT = 70`, `HOT_PERCENT = 90`, `WARN_CELSIUS = 80`, `HOT_CELSIUS = 92`. The pet and the panel must call the same aggregate function (spec §10.1).
+- **Tone thresholds are shared, not duplicated:** `WARN_PERCENT = 70`, `HOT_PERCENT = 90`, `WARN_CELSIUS = 80`, `HOT_CELSIUS = 92`. There is exactly one tone module, `src/features/hud/tone.ts`. The pet consumes `aggregateTone` from it; `Hud.tsx` keeps its per-gauge `toneFor` calls, which legitimately differ per axis. No threshold is written inline anywhere (spec §10.1).
 - **Grid coordinates** are `0–1000` per axis and render as `x/10` percent. Clamp anything arriving from Rust.
 - **Commits:** one per task, at the end, as shown in each task's final step.
+
+## Execution Notes
+
+Two rules that override the per-task commands below wherever they disagree (rulings R4 and R7 in the execution ledger).
+
+**pnpm is the authoritative installer.** `pnpm-lock.yaml` is tracked and `node_modules` is pnpm-laid-out. Use `pnpm add`, `pnpm test`, `pnpm build`. Never `npm install` — it writes a `package-lock.json` and an npm-flavoured `node_modules` beside pnpm's, and the two then drift. Wherever this plan says `npm`, read `pnpm`.
+
+**No task runs the app.** `pnpm tauri dev` compiles Rust, opens a GUI window, and blocks — and nobody reviewing a diff can judge whether a pet *looks* right. Automated evidence for every task is `pnpm test` plus `pnpm exec tsc --noEmit` (Task 11 adds `cargo check`). The "Run: `pnpm tauri dev`" steps below specify what a **human** should verify, not what an implementer runs; each is copied verbatim into the manual acceptance checklist handed over at the end.
 
 ## Review Focus
 
@@ -61,7 +69,7 @@ mimo has no test runner; the manifest loader is the first thing worth testing, s
 - [ ] **Step 1: Add Vitest**
 
 ```bash
-npm install -D vitest
+pnpm add -D vitest
 ```
 
 Add to `package.json` scripts: `"test": "vitest run"`.
@@ -151,7 +159,7 @@ describe("frameOffset", () => {
 
 - [ ] **Step 3: Run the test to verify it fails**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: FAIL — `Cannot find module './manifest'`.
 
 - [ ] **Step 4: Implement `src/features/pet/manifest.ts`**
@@ -203,13 +211,13 @@ export function frameOffset(
 
 - [ ] **Step 5: Run the test to verify it passes**
 
-Run: `npm test`
-Expected: PASS, 10 tests.
+Run: `pnpm test`
+Expected: PASS, 9 tests.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add package.json package-lock.json vitest.config.ts src/features/pet/manifest.ts src/features/pet/manifest.test.ts
+git add package.json pnpm-lock.yaml vitest.config.ts src/features/pet/manifest.ts src/features/pet/manifest.test.ts
 git commit -m "feat: add vitest and the pet manifest schema"
 ```
 
@@ -324,6 +332,21 @@ describe("iteration counts", () => {
   });
 });
 
+describe("externally driven animations", () => {
+  const clockless = petStylesheet(
+    parsePetManifest({ ...pet, animations: { gaze: { row: 9, frames: 16, loopMs: 0 } } }),
+    "/assets/pets/mimo/spritesheet.webp",
+  );
+
+  it("emits no CSS animation for a zero-length loop", () => {
+    expect(clockless).not.toContain("animation:");
+  });
+
+  it("still pins the static frame, so the sprite is not blank", () => {
+    expect(clockless).toContain("background-position: calc(-192px * var(--pet-scale) * 0)");
+  });
+});
+
 describe("animationClassName", () => {
   it("prefixes the manifest name", () => {
     expect(animationClassName("runLeft")).toBe("pet-anim-runLeft");
@@ -376,6 +399,16 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
   ];
 
   for (const [name, animation] of Object.entries(pet.animations)) {
+    // A zero-length loop is not clock-driven: the frame is chosen externally (gaze is
+    // selected by cursor sector, not by a timer), so there is no animation to emit —
+    // only a static frame, so the sprite is not blank.
+    if (animation.loopMs === 0) {
+      rules.push(`.${animationClassName(name)} {
+  background-position: ${position(pet, animation, 0)};
+}`);
+      continue;
+    }
+
     const steps = Array.from(
       { length: animation.frames },
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
@@ -479,7 +512,7 @@ Create `src/assets/pets/mimo/pet.json` (values from spec §8.2):
     "waiting": { "row": 6, "frames": 6, "loopMs": 1100 },
     "working": { "row": 7, "frames": 6, "loopMs": 820 },
     "thinking": { "row": 8, "frames": 6, "loopMs": 1030 },
-    "gaze": { "row": 9, "frames": 16, "loopMs": 1000 }
+    "gaze": { "row": 9, "frames": 16, "loopMs": 0 }
   }
 }
 ```
@@ -492,7 +525,7 @@ prototype art only and to be replaced by original art. Note that
 
 - [ ] **Step 4: Verify the manifest parses and matches the art**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS — the existing suite is unaffected.
 
 Then add one test to `src/features/pet/manifest.test.ts` that pins the real
@@ -512,7 +545,7 @@ it("the bundled manifest stays inside a v2 sheet's grid", () => {
 });
 ```
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -606,7 +639,7 @@ Add the `SystemStats` import to the file's imports.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -773,7 +806,7 @@ export function resolveLocomotion(args: {
 
 - [ ] **Step 4: Run the test to verify it passes**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -959,7 +992,7 @@ Two guards here are deliberate and both are load-bearing:
 
 - [ ] **Step 4: Run the test to verify it passes**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -1030,7 +1063,7 @@ setActivity: (activity) => set({ activity }),
 
 - [ ] **Step 4: Run the test to verify it passes**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS.
 
 - [ ] **Step 5: Wire the writers**
@@ -1109,7 +1142,7 @@ it("a v1 pet has no gaze and resolves to its idle fallback", () => {
 });
 ```
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS — the loader already supports this; the test pins it so nothing in phases 1–3 can start assuming gaze exists.
 
 - [ ] **Step 2: Add the reduced-motion carve-out to `src/globals.css`**
@@ -1296,7 +1329,7 @@ while leaving `PointerCursor` in place for now, so the pet and the cursor are bo
 
 - [ ] **Step 6: Run the tests and the app**
 
-Run: `npm test`
+Run: `pnpm test`
 Expected: PASS.
 
 Run: `npm run tauri dev`
@@ -1337,7 +1370,7 @@ Delete `src/features/assistant/PointerCursor.tsx` and its import and element fro
 
 - [ ] **Step 2: Verify every hotkey still has its meaning**
 
-Run: `npm test` — Expected: PASS.
+Run: `pnpm test` — Expected: PASS.
 Run: `npm run tauri dev`, then:
 - `⌃⌥P` (point here) → pet walks to the pointer and stays. This is the `point_at` path.
 - `⌃⌥F` (follow) → pet tracks the mouse.
@@ -1406,7 +1439,7 @@ and use `` `${panelOnLeft ? "right-full mr-3" : "left-full ml-3"}` `` in place o
 
 - [ ] **Step 4: Verify by hand**
 
-Run: `npm test` — Expected: PASS.
+Run: `pnpm test` — Expected: PASS.
 Run: `npm run tauri dev`, then:
 - Default (`docked`): the panel sits beside the pet at bottom-centre and shows live cpu / mem / temp.
 - `⌃⌥F` or `⌃⌥P`: the panel disappears and only the pet travels.
@@ -1474,7 +1507,7 @@ Remove the now-unused `getCurrentWindow` and `ASSISTANT_LABEL` imports from this
 
 - [ ] **Step 4: Verify the app starts and the pet is intact**
 
-Run: `npm test` — Expected: PASS.
+Run: `pnpm test` — Expected: PASS.
 Run: `npm run build` — Expected: `tsc` reports no unused-import or missing-symbol errors.
 Run: `npm run tauri dev`.
 Expected:
