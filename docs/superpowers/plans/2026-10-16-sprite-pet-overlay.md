@@ -346,8 +346,13 @@ describe("the spritesheet rule", () => {
 describe("one keyframes block per animation", () => {
   it("emits evenly spaced selectors, one per frame, excluding the last", () => {
     // 6 frames -> 0, 16.6667, 33.3333, 50, 66.6667, 83.3333
-    expect(css).toContain("0% {");
-    expect(css).toContain("83.3333% {");
+    // Anchored on the newline+indent: a bare `toContain("0% {")` is satisfied by the
+    // substring inside `50% {`, so it would not notice a generator that dropped the
+    // frame-0 keyframe entirely — and the UA would then synthesize 0% from the
+    // underlying value, posing greet (row 3) and gaze (row 9) as row 0 for the first
+    // 1/N of every loop.
+    expect(css).toContain("@keyframes pet-anim-idle {\n  0% { background-position: ");
+    expect(css).toContain("\n  83.3333% { background-position: ");
     expect(css).not.toContain("100% {");
   });
 
@@ -394,7 +399,11 @@ describe("externally driven animations", () => {
   });
 
   it("still pins the static frame, so the sprite is not blank", () => {
-    expect(clockless).toContain("background-position: calc(-192px * var(--pet-scale) * 0)");
+    // Both axes: the x term proves the static branch cannot be blank, the y term
+    // proves it honours the animation's own row (9) rather than falling back to 0.
+    expect(clockless).toContain(
+      "background-position: calc(-192px * var(--pet-scale) * 0) calc(-208px * var(--pet-scale) * 9)",
+    );
   });
 });
 
@@ -437,7 +446,7 @@ function position(pet: PetManifest, animation: PetAnimation, index: number): str
 }
 
 export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string {
-  const frameWidth = pet.columns * pet.frameWidth;
+  const sheetWidth = pet.columns * pet.frameWidth;
   const rules: string[] = [
     `.pet-sprite {
   --pet-scale: ${PET_SCALE};
@@ -445,7 +454,7 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
   height: calc(${pet.frameHeight}px * var(--pet-scale));
   background-image: url("${spritesheetUrl}");
   background-repeat: no-repeat;
-  background-size: calc(${frameWidth}px * var(--pet-scale)) auto;
+  background-size: calc(${sheetWidth}px * var(--pet-scale)) auto;
 }`,
   ];
 
@@ -478,10 +487,11 @@ ${steps}
 }
 ```
 
-Two things to notice in that block:
+Three things to notice in that block:
 
-- **The scale token is defined by the rule that uses it** (`--pet-scale: ${PET_SCALE}` on `.pet-sprite`). Every `calc()` in the stylesheet is a multiple of `var(--pet-scale)`, so if nothing defined it the sprite would compute to zero width and render as nothing. Keeping the definition here makes the generated stylesheet self-contained and means the token cannot drift from `PET_SCALE`. A caller may still override it (`--pet-scale: 1` on the rig) for a bigger pet.
+- **The scale token is defined by the rule that uses it** (`--pet-scale: ${PET_SCALE}` on `.pet-sprite`). Every `calc()` in the stylesheet is a multiple of `var(--pet-scale)`, so if nothing defined it the sprite would compute to zero width and render as nothing. Keeping the definition here makes the generated stylesheet self-contained and means the token cannot drift from `PET_SCALE`. Note that this also makes it **un-overridable from an ancestor**: an element's own declaration beats an inherited one, so setting `--pet-scale` on a wrapper does nothing — a bigger pet needs a rule matching the sprite element, or a different `PET_SCALE`. `--pet-slowdown` is the opposite case, because it is only ever *read* with a fallback, which is what lets Task 6's `:root` rule reach it.
 - **The `animation` shorthand names its own keyframes block** (`pet-anim-idle`), so one name drives the class, the animation, and the `@keyframes` — they cannot drift apart.
+- **Exactly one `pet-anim-*` class may be applied at a time.** A clocked class sets the `animation` shorthand, which owns `background-position`; so pairing `pet-anim-gaze` with `pet-anim-idle` makes the gaze position dead, and pairing two clocked classes yields whichever the manifest happened to declare last. Every sprite element therefore composes as `pet-sprite` plus **one** animation class — which is what Task 8's `PetSprite` does, and any later crossfade between animations has to swap the class rather than stack them.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
