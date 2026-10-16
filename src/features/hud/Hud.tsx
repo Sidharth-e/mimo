@@ -1,5 +1,3 @@
-import { getCurrentWindow } from "@tauri-apps/api/window";
-import type { MouseEvent } from "react";
 import { Gauge } from "./Gauge";
 import { Metric } from "./Metric";
 import {
@@ -14,11 +12,6 @@ import {
 import { useSystemStats } from "./useSystemStats";
 
 export function Hud() {
-  const startDragging = (event: MouseEvent) => {
-    if (event.button !== 0) return;
-    void getCurrentWindow().startDragging();
-  };
-
   const { data: stats } = useSystemStats();
 
   const cpu = stats?.cpuUsage ?? 0;
@@ -27,10 +20,7 @@ export function Hud() {
   const temperature = stats?.temperature ?? null;
 
   return (
-    <aside
-      onMouseDown={startDragging}
-      className="surface flex size-full cursor-grab items-center gap-4 px-4 py-3 active:cursor-grabbing"
-    >
+    <aside className="surface flex size-full items-center gap-4 px-4 py-3">
       <Gauge percent={cpu} tone={toneFor(cpu, WARN_PERCENT, HOT_PERCENT)} label="cpu" />
       <div className="flex min-w-0 flex-1 flex-col gap-3.5">
         <Metric

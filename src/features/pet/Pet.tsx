@@ -4,6 +4,7 @@ import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp";
 import type { GridPoint } from "../../lib/schemas";
 import { useAssistantStore } from "../assistant/store";
 import { useCursorPosition } from "../assistant/useAssistant";
+import { Hud } from "../hud/Hud";
 import { aggregateTone, type Tone } from "../hud/tone";
 import { useSystemStats } from "../hud/useSystemStats";
 import { PetSprite, usePetStylesheet } from "./PetSprite";
@@ -96,6 +97,18 @@ export function Pet() {
   // the mirror would flip it back around and the pet would moonwalk.
   const name = choice.name === "run" ? (facesLeft ? "runRight" : "runLeft") : choice.name;
 
+  // The panel travels with the pet, so it is only shown where the pet *rests*: in
+  // `following` and `pinned` the pet sits under the pointer, and a panel glued there would
+  // cover the very thing the user is pointing at. `mode` rather than `cursorMode`: a
+  // reduced-motion user is pinned to `docked`, and reading `cursorMode` would take their
+  // panel away permanently.
+  const panelVisible = mode === "docked";
+  // Heuristic, not a computed fit: the rig's right edge sits 72px past the anchor and the
+  // panel needs `w-[240px]` plus `ml-3`'s 12px, so its right edge lands at `0.6W + 324px`
+  // and fits while the window is at least 810px wide. Flip at 600 grid (60% of the width)
+  // leaves headroom at the 1440px display this was tuned against, and nothing below ~810px.
+  const panelOnLeft = target.x > 600;
+
   return (
     // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
     // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
@@ -152,6 +165,19 @@ export function Pet() {
           if (choice.oneShot) setSpent(choice.name);
         }}
       />
+      {/* `Hud`'s root is `flex size-full`, so it takes its width from this wrapper. The
+          rig's `pointer-events-none` is inherited, so the panel is display-only — which is
+          what spec §9 requires of the fullscreen stage, and costs nothing now that Step 1
+          removed `Hud`'s drag handler, its only interactive affordance. */}
+      {panelVisible ? (
+        <div
+          className={`absolute top-1/2 w-[240px] -translate-y-1/2 ${
+            panelOnLeft ? "right-full mr-3" : "left-full ml-3"
+          }`}
+        >
+          <Hud />
+        </div>
+      ) : null}
     </div>
   );
 }
