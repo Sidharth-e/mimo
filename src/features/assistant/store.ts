@@ -27,6 +27,12 @@ type AssistantState = {
   cursorMode: CursorMode;
   followMouse: boolean;
   cursorVisible: boolean;
+  // When the user last *asked* for the pet with an explicit gesture, stamped by every action
+  // that shows it (spec §4.1). A hotkey is hardware input, so it resets the OS idle timer the
+  // away rule reads: without this stamp the summon key runs the pet in and the away rule runs
+  // it straight back out. Deliberately not refreshed by later input — a hold the user's typing
+  // could extend would suppress the away rule for the whole of a working session.
+  requestedAt: number | null;
   talking: boolean;
   activity: PetActivity;
   history: ChatMessage[];
@@ -59,6 +65,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   cursorMode: "docked",
   followMouse: false,
   cursorVisible: true,
+  requestedAt: null,
   talking: false,
   activity: "idle",
   history: [],
@@ -77,6 +84,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
         open: nextOpen,
         settingsOpen: nextOpen ? state.settingsOpen : false,
         cursorVisible: nextOpen ? true : state.cursorVisible,
+        requestedAt: nextOpen ? Date.now() : state.requestedAt,
         cursorMode: nextOpen ? "docked" : state.followMouse ? "following" : "docked",
         pointer: nextOpen ? state.pointer : null,
       };
@@ -86,6 +94,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
     set((state) => ({
       pointer,
       cursorVisible: pointer ? true : state.cursorVisible,
+      requestedAt: pointer ? Date.now() : state.requestedAt,
       cursorMode: pointer ? "pinned" : state.followMouse ? "following" : "docked",
     })),
   pointAt: (point) =>
@@ -93,12 +102,14 @@ export const useAssistantStore = create<AssistantState>((set) => ({
       pointer: point,
       cursorMode: "pinned",
       cursorVisible: true,
+      requestedAt: Date.now(),
     }),
   dock: () =>
     set({
       pointer: null,
       cursorMode: "docked",
       cursorVisible: true,
+      requestedAt: Date.now(),
     }),
   goHome: () =>
     set((state) => ({
@@ -112,6 +123,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
         followMouse: nextFollow,
         pointer: null,
         cursorVisible: true,
+        requestedAt: Date.now(),
         cursorMode: nextFollow ? "following" : "docked",
         bubble: nextFollow ? "Following your mouse" : "Docked at home",
       };
@@ -119,6 +131,9 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   toggleCursorVisible: () =>
     set((state) => ({
       cursorVisible: !state.cursorVisible,
+      // Stamped on the hiding press too, and that costs nothing: `resolvePresence` returns
+      // `hidden` on `!cursorVisible` before the hold row is ever reached (§4).
+      requestedAt: Date.now(),
     })),
   setTalking: (talking) => set({ talking }),
   setActivity: (activity) => set({ activity }),
