@@ -19,9 +19,23 @@ const ASSISTANT_LABEL: &str = "assistant";
 /// window is undecorated so there is nothing to close either. Without a shortcut the
 /// overlay could only be killed from Activity Monitor.
 const QUIT: (Modifiers, Code) = (Modifiers::CONTROL.union(Modifiers::SHIFT), Code::KeyQ);
+const CTRL_ALT: Modifiers = Modifiers::CONTROL.union(Modifiers::ALT);
 
 const TOGGLE_ASSISTANT: (Modifiers, Code) = (Modifiers::ALT, Code::Space);
+const POINT_HERE: (Modifiers, Code) = (CTRL_ALT, Code::KeyP);
+const FOLLOW_MOUSE: (Modifiers, Code) = (CTRL_ALT, Code::KeyF);
+const GO_HOME: (Modifiers, Code) = (CTRL_ALT, Code::KeyD);
+const TALK_TEST: (Modifiers, Code) = (CTRL_ALT, Code::KeyT);
+const TOGGLE_CURSOR: (Modifiers, Code) = (CTRL_ALT, Code::KeyH);
+const STOP_ACTIONS: (Modifiers, Code) = (CTRL_ALT, Code::KeyS);
+
 const TOGGLE_ASSISTANT_EVENT: &str = "assistant://toggle";
+const POINT_HERE_EVENT: &str = "assistant://point-here";
+const FOLLOW_MOUSE_EVENT: &str = "assistant://follow-mouse";
+const GO_HOME_EVENT: &str = "assistant://go-home";
+const TALK_TEST_EVENT: &str = "assistant://talk-test";
+const TOGGLE_CURSOR_EVENT: &str = "assistant://toggle-cursor";
+const STOP_ACTIONS_EVENT: &str = "assistant://stop";
 
 fn fit_to_primary_monitor(window: &tauri::WebviewWindow) {
     if let Ok(Some(monitor)) = window.primary_monitor() {
@@ -34,6 +48,18 @@ fn shortcut(binding: (Modifiers, Code)) -> Shortcut {
     Shortcut::new(Some(binding.0), binding.1)
 }
 
+fn bind_emit(
+    app: &tauri::App,
+    binding: (Modifiers, Code),
+    event_name: &'static str,
+) -> Result<(), tauri_plugin_global_shortcut::Error> {
+    app.global_shortcut()
+        .on_shortcut(shortcut(binding), move |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app.emit(event_name, ());
+            }
+        })
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -46,9 +72,12 @@ pub fn run() {
         .plugin(tauri_plugin_http::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(stats::start())
-        .invoke_handler(tauri::generate_handler![stats::system_stats,
+        .invoke_handler(tauri::generate_handler![
+            stats::system_stats,
             assistant::capture_screen,
+            assistant::cursor_position,
             assistant::perform_action,
+            assistant::resume_actions,
             assistant::set_interactive,
             credentials::ollama_api_key,
             credentials::save_ollama_api_key,
@@ -95,10 +124,24 @@ pub fn run() {
                     }
                 })?;
 
+            bind_emit(app, TOGGLE_ASSISTANT, TOGGLE_ASSISTANT_EVENT)?;
+            bind_emit(app, FOLLOW_MOUSE, FOLLOW_MOUSE_EVENT)?;
+            bind_emit(app, GO_HOME, GO_HOME_EVENT)?;
+            bind_emit(app, TALK_TEST, TALK_TEST_EVENT)?;
+            bind_emit(app, TOGGLE_CURSOR, TOGGLE_CURSOR_EVENT)?;
+
             app.global_shortcut()
-                .on_shortcut(shortcut(TOGGLE_ASSISTANT), move |app, _, event| {
+                .on_shortcut(shortcut(POINT_HERE), move |app, _, event| {
                     if event.state == ShortcutState::Pressed {
-                        let _ = app.emit(TOGGLE_ASSISTANT_EVENT, ());
+                        let _ = app.emit(POINT_HERE_EVENT, assistant::current_cursor_point());
+                    }
+                })?;
+
+            app.global_shortcut()
+                .on_shortcut(shortcut(STOP_ACTIONS), move |app, _, event| {
+                    if event.state == ShortcutState::Pressed {
+                        control::trigger_stop();
+                        let _ = app.emit(STOP_ACTIONS_EVENT, ());
                     }
                 })?;
 

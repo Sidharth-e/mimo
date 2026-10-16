@@ -9,8 +9,13 @@ Built on Tauri 2 + React.
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+Shift+O` | Toggle edit mode (unlocks click-through so you can drag the overlay) |
-| `Alt+Space` | Open the assistant prompt (`Esc` closes it) |
+| `⌃⌥P` (`Ctrl+Alt+P`) | Fly to the mouse and point there (stays put) |
+| `⌃⌥F` (`Ctrl+Alt+F`) | Follow the mouse on/off |
+| `⌃⌥D` (`Ctrl+Alt+D`) | Go home, docked at the bottom edge |
+| `⌃⌥T` (`Ctrl+Alt+T`) | Talk test (bounces for 3 s) |
+| `⌃⌥H` (`Ctrl+Alt+H`) | Hide / show the cursor |
+| `⌥Space` (`Alt+Space`) | Wake up to talk / back to follow mode (`Esc` closes prompt) |
+| `⌃⌥S` (`Ctrl+Alt+S`) | Stop using the computer immediately |
 | `Ctrl+Shift+Q` | Quit |
 
 `Ctrl+Shift+Q` exists because the app runs as a macOS *accessory*: no Dock icon, no menu

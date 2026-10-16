@@ -1,17 +1,26 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
 import {
+  gridPointSchema,
   screenCaptureSchema,
   systemStatsSchema,
+  type GridPoint,
   type ScreenCapture,
   type SystemStats,
 } from "./schemas";
 
 export type OverlayAction =
   | { type: "click"; x: number; y: number; button?: "left" | "right"; double?: boolean }
-  | { type: "type_text"; text: string }
+  | { type: "drag"; from_x: number; from_y: number; to_x: number; to_y: number }
+  | { type: "type_text"; text: string; press_return?: boolean }
   | { type: "press"; keys: string }
-  | { type: "scroll"; amount: number }
+  | {
+      type: "scroll";
+      amount: number;
+      direction?: "up" | "down" | "left" | "right";
+      x?: number;
+      y?: number;
+    }
   | { type: "open_url"; url: string }
   | { type: "open_app"; name: string };
 
@@ -25,8 +34,16 @@ export async function captureScreen(): Promise<ScreenCapture> {
   return screenCaptureSchema.parse(await invoke("capture_screen"));
 }
 
+export async function fetchCursorPosition(): Promise<GridPoint | null> {
+  return gridPointSchema.nullable().parse(await invoke("cursor_position"));
+}
+
 export function performAction(action: OverlayAction): Promise<void> {
   return invoke("perform_action", { action });
+}
+
+export function resumeActions(): Promise<void> {
+  return invoke("resume_actions");
 }
 
 export function setInteractive(interactive: boolean): Promise<void> {

@@ -1,3 +1,8 @@
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
 use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::Deserialize;
 
@@ -5,6 +10,9 @@ const GRID: f64 = 1000.0;
 const MAX_TEXT_CHARS: usize = 2000;
 const MAX_SCROLL: i32 = 50;
 const MAX_APP_NAME_CHARS: usize = 64;
+const STOP_COOLDOWN: Duration = Duration::from_secs(6);
+
+static STOPPED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -17,14 +25,26 @@ pub enum Action {
         #[serde(default)]
         double: bool,
     },
+    Drag {
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+    },
     TypeText {
         text: String,
+        #[serde(default)]
+        press_return: bool,
     },
     Press {
         keys: String,
     },
     Scroll {
         amount: i32,
+        #[serde(default)]
+        direction: ScrollDirection,
+        x: Option<f64>,
+        y: Option<f64>,
     },
     OpenUrl {
         url: String,
@@ -42,12 +62,49 @@ pub enum ClickButton {
     Right,
 }
 
+#[derive(Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum ScrollDirection {
+    Up,
+    #[default]
+    Down,
+    Left,
+    Right,
+}
+
 impl From<ClickButton> for Button {
     fn from(value: ClickButton) -> Self {
         match value {
             ClickButton::Left => Button::Left,
             ClickButton::Right => Button::Right,
         }
+    }
+}
+
+pub fn trigger_stop() {
+    if let Ok(mut guard) = STOPPED_UNTIL.lock() {
+        *guard = Some(Instant::now() + STOP_COOLDOWN);
+    }
+}
+
+pub fn clear_stop() {
+    if let Ok(mut guard) = STOPPED_UNTIL.lock() {
+        *guard = None;
+    }
+}
+
+pub fn is_stopped() -> bool {
+    let Ok(guard) = STOPPED_UNTIL.lock() else {
+        return false;
+    };
+    guard.is_some_and(|until| Instant::now() < until)
+}
+
+fn ensure_not_stopped() -> Result<(), String> {
+    if is_stopped() {
+        Err("computer control was stopped by the user".into())
+    } else {
+        Ok(())
     }
 }
 
@@ -71,9 +128,30 @@ pub fn cursor_grid_position() -> Option<(f64, f64)> {
         return None;
     }
     Some((
-        f64::from(x) / f64::from(width) * GRID,
-        f64::from(y) / f64::from(height) * GRID,
+        (f64::from(x) / f64::from(width) * GRID).clamp(0.0, GRID),
+        (f64::from(y) / f64::from(height) * GRID).clamp(0.0, GRID),
     ))
+}
+
+fn normalize_chord(chord: &str) -> String {
+    chord
+        .split('+')
+        .map(|part| match part.trim().to_lowercase().as_str() {
+            "command" | "meta" | "super" | "win" => "cmd".to_string(),
+            "control" => "ctrl".to_string(),
+            "alt" => "option".to_string(),
+            "escape" => "esc".to_string(),
+            other => other.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+fn is_refused_chord(chord: &str) -> bool {
+    matches!(
+        normalize_chord(chord).as_str(),
+        "cmd+shift+q" | "cmd+option+shift+q" | "ctrl+cmd+q" | "cmd+option+esc"
+    )
 }
 
 fn parse_key(token: &str) -> Result<Key, String> {
@@ -102,6 +180,10 @@ fn parse_key(token: &str) -> Result<Key, String> {
 }
 
 fn press_chord(enigo: &mut Enigo, chord: &str) -> Result<(), String> {
+    if is_refused_chord(chord) {
+        return Err("refused shortcut that logs out, locks, or force-quits".into());
+    }
+
     let mut keys = chord
         .split('+')
         .map(parse_key)
@@ -165,6 +247,8 @@ fn open_app(name: &str) -> Result<(), String> {
 }
 
 pub fn perform(action: Action) -> Result<(), String> {
+    ensure_not_stopped()?;
+
     match action {
         Action::OpenUrl { url } => open_url(&url),
         Action::OpenApp { name } => open_app(&name),
@@ -175,6 +259,7 @@ pub fn perform(action: Action) -> Result<(), String> {
             double,
         } => {
             let mut enigo = new_enigo()?;
+            let saved = enigo.location().ok();
             let (sx, sy) = grid_to_screen(&enigo, x, y)?;
             enigo
                 .move_mouse(sx, sy, Coordinate::Abs)
@@ -185,20 +270,94 @@ pub fn perform(action: Action) -> Result<(), String> {
                     .button(button.into(), Direction::Click)
                     .map_err(|error| error.to_string())?;
             }
+            if let Some((rx, ry)) = saved {
+                let _ = enigo.move_mouse(rx, ry, Coordinate::Abs);
+            }
             Ok(())
         }
-        Action::TypeText { text } => {
+        Action::Drag {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+        } => {
+            let mut enigo = new_enigo()?;
+            let saved = enigo.location().ok();
+            let (sx, sy) = grid_to_screen(&enigo, from_x, from_y)?;
+            let (ex, ey) = grid_to_screen(&enigo, to_x, to_y)?;
+            enigo
+                .move_mouse(sx, sy, Coordinate::Abs)
+                .map_err(|error| error.to_string())?;
+            enigo
+                .button(Button::Left, Direction::Press)
+                .map_err(|error| error.to_string())?;
+            let steps = 12;
+            for step in 1..=steps {
+                if is_stopped() {
+                    let _ = enigo.button(Button::Left, Direction::Release);
+                    if let Some((rx, ry)) = saved {
+                        let _ = enigo.move_mouse(rx, ry, Coordinate::Abs);
+                    }
+                    return Err("computer control was stopped by the user".into());
+                }
+                let ix = sx + (ex - sx) * step / steps;
+                let iy = sy + (ey - sy) * step / steps;
+                let _ = enigo.move_mouse(ix, iy, Coordinate::Abs);
+                std::thread::sleep(Duration::from_millis(12));
+            }
+            let release_res = enigo
+                .button(Button::Left, Direction::Release)
+                .map_err(|error| error.to_string());
+            if let Some((rx, ry)) = saved {
+                let _ = enigo.move_mouse(rx, ry, Coordinate::Abs);
+            }
+            release_res
+        }
+        Action::TypeText { text, press_return } => {
             if text.chars().count() > MAX_TEXT_CHARS {
                 return Err("text is too long".into());
             }
-            new_enigo()?
-                .text(&text)
-                .map_err(|error| error.to_string())
+            let mut enigo = new_enigo()?;
+            enigo.text(&text).map_err(|error| error.to_string())?;
+            if press_return {
+                enigo
+                    .key(Key::Return, Direction::Click)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
         }
         Action::Press { keys } => press_chord(&mut new_enigo()?, &keys),
-        Action::Scroll { amount } => new_enigo()?
-            .scroll(amount.clamp(-MAX_SCROLL, MAX_SCROLL), Axis::Vertical)
-            .map_err(|error| error.to_string()),
+        Action::Scroll {
+            amount,
+            direction,
+            x,
+            y,
+        } => {
+            let mut enigo = new_enigo()?;
+            let saved = enigo.location().ok();
+            if let (Some(gx), Some(gy)) = (x, y) {
+                let (sx, sy) = grid_to_screen(&enigo, gx, gy)?;
+                enigo
+                    .move_mouse(sx, sy, Coordinate::Abs)
+                    .map_err(|error| error.to_string())?;
+            }
+            let magnitude = amount.abs().clamp(1, MAX_SCROLL);
+            let (length, axis) = match direction {
+                ScrollDirection::Up => (-magnitude, Axis::Vertical),
+                ScrollDirection::Down => (magnitude, Axis::Vertical),
+                ScrollDirection::Left => (-magnitude, Axis::Horizontal),
+                ScrollDirection::Right => (magnitude, Axis::Horizontal),
+            };
+            let result = enigo
+                .scroll(length, axis)
+                .map_err(|error| error.to_string());
+            if saved.is_some() && x.is_some() && y.is_some() {
+                if let Some((rx, ry)) = saved {
+                    let _ = enigo.move_mouse(rx, ry, Coordinate::Abs);
+                }
+            }
+            result
+        }
     }
 }
 
@@ -222,5 +381,20 @@ mod tests {
     fn parses_modifier_aliases() {
         assert!(matches!(parse_key("CMD"), Ok(Key::Meta)));
         assert!(parse_key("nonsense").is_err());
+    }
+
+    #[test]
+    fn refuses_dangerous_shortcuts() {
+        assert!(is_refused_chord("cmd+shift+q"));
+        assert!(is_refused_chord("Command + Option + Escape"));
+        assert!(!is_refused_chord("cmd+c"));
+    }
+
+    #[test]
+    fn stop_flag_blocks_and_clears() {
+        trigger_stop();
+        assert!(is_stopped());
+        clear_stop();
+        assert!(!is_stopped());
     }
 }

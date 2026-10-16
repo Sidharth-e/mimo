@@ -1,19 +1,47 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect } from "react";
-import { setInteractive } from "../../lib/tauri";
-import { askAssistant } from "./agent";
+import { useEffect, useRef } from "react";
+import { gridPointSchema } from "../../lib/schemas";
+import { fetchCursorPosition, setInteractive } from "../../lib/tauri";
+import { askAssistant, stopActiveAgentRun } from "./agent";
 import { useAssistantStore } from "./store";
 
 const TOGGLE_EVENT = "assistant://toggle";
+const POINT_HERE_EVENT = "assistant://point-here";
+const FOLLOW_MOUSE_EVENT = "assistant://follow-mouse";
+const GO_HOME_EVENT = "assistant://go-home";
+const TALK_TEST_EVENT = "assistant://talk-test";
+const TOGGLE_CURSOR_EVENT = "assistant://toggle-cursor";
+const STOP_EVENT = "assistant://stop";
+
+const TALK_TEST_DURATION_MS = 3000;
+const CURSOR_POLL_INTERVAL_MS = 60;
+
+export function useCursorPosition(enabled: boolean) {
+  return useQuery({
+    queryKey: ["cursor-position"],
+    queryFn: fetchCursorPosition,
+    enabled,
+    refetchInterval: enabled ? CURSOR_POLL_INTERVAL_MS : false,
+    refetchIntervalInBackground: true,
+    staleTime: 0,
+  });
+}
 
 export function useAskAssistant() {
   const setBubble = useAssistantStore((state) => state.setBubble);
+  const setTalking = useAssistantStore((state) => state.setTalking);
 
   return useMutation({
     mutationFn: askAssistant,
     onMutate: () => setBubble("Thinking…"),
-    onSuccess: (text) => setBubble(text),
+    onSuccess: (text) => {
+      setBubble(text);
+      setTalking(true);
+      setTimeout(() => {
+        useAssistantStore.getState().setTalking(false);
+      }, TALK_TEST_DURATION_MS);
+    },
     onError: (error) => setBubble(error.message),
   });
 }
@@ -21,15 +49,53 @@ export function useAskAssistant() {
 export function useAssistantController() {
   const open = useAssistantStore((state) => state.open);
   const hasPending = useAssistantStore((state) => state.pending !== null);
-  const toggleOpen = useAssistantStore((state) => state.toggleOpen);
   const setOpen = useAssistantStore((state) => state.setOpen);
+  const talkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
-    const unlisten = listen(TOGGLE_EVENT, toggleOpen);
-    return () => {
-      void unlisten.then((dispose) => dispose());
+    const startTalkTest = () => {
+      const store = useAssistantStore.getState();
+      if (talkTimerRef.current) {
+        clearTimeout(talkTimerRef.current);
+      }
+      store.setTalking(true);
+      if (!store.bubble) {
+        store.setBubble("Testing, one two three! Ready to help on your screen.");
+      }
+      talkTimerRef.current = setTimeout(() => {
+        useAssistantStore.getState().setTalking(false);
+      }, TALK_TEST_DURATION_MS);
     };
-  }, [toggleOpen]);
+
+    const unlisteners = [
+      listen(TOGGLE_EVENT, () => useAssistantStore.getState().toggleOpen()),
+      listen(POINT_HERE_EVENT, async (event) => {
+        const parsed = gridPointSchema.nullable().safeParse(event.payload);
+        const point =
+          (parsed.success ? parsed.data : null) ?? (await fetchCursorPosition());
+        if (point) {
+          useAssistantStore.getState().pointAt(point);
+        }
+      }),
+      listen(FOLLOW_MOUSE_EVENT, () => useAssistantStore.getState().toggleFollowMouse()),
+      listen(GO_HOME_EVENT, () => useAssistantStore.getState().dock()),
+      listen(TALK_TEST_EVENT, startTalkTest),
+      listen(TOGGLE_CURSOR_EVENT, () => useAssistantStore.getState().toggleCursorVisible()),
+      listen(STOP_EVENT, () => {
+        stopActiveAgentRun();
+        useAssistantStore.getState().stopComputerControl();
+      }),
+    ];
+
+    return () => {
+      if (talkTimerRef.current) {
+        clearTimeout(talkTimerRef.current);
+      }
+      for (const unlisten of unlisteners) {
+        void unlisten.then((dispose) => dispose());
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void setInteractive(open || hasPending);

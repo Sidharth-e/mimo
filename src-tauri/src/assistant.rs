@@ -12,7 +12,7 @@ use crate::control::{self, Action};
 
 const MAX_CAPTURE_WIDTH: u32 = 1280;
 
-#[derive(Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GridPoint {
     pub x: f64,
@@ -24,6 +24,10 @@ pub struct GridPoint {
 pub struct ScreenCapture {
     pub image_base64: String,
     pub cursor: Option<GridPoint>,
+}
+
+pub fn current_cursor_point() -> Option<GridPoint> {
+    control::cursor_grid_position().map(|(x, y)| GridPoint { x, y })
 }
 
 fn capture_primary() -> Result<String, String> {
@@ -44,7 +48,7 @@ fn capture_primary() -> Result<String, String> {
 
     let mut buffer = Cursor::new(Vec::new());
     DynamicImage::ImageRgb8(image.to_rgb8())
-        .write_to(&mut buffer, ImageFormat::Jpeg)
+        .write_to(&mut buffer, ImageFormat::Png)
         .map_err(|error| error.to_string())?;
     Ok(STANDARD.encode(buffer.into_inner()))
 }
@@ -53,7 +57,7 @@ fn capture_primary() -> Result<String, String> {
 pub async fn capture_screen() -> Result<ScreenCapture, String> {
     tauri::async_runtime::spawn_blocking(|| {
         let image_base64 = capture_primary()?;
-        let cursor = control::cursor_grid_position().map(|(x, y)| GridPoint { x, y });
+        let cursor = current_cursor_point();
         Ok(ScreenCapture {
             image_base64,
             cursor,
@@ -64,8 +68,18 @@ pub async fn capture_screen() -> Result<ScreenCapture, String> {
 }
 
 #[tauri::command]
+pub fn cursor_position() -> Option<GridPoint> {
+    current_cursor_point()
+}
+
+#[tauri::command]
 pub fn perform_action(action: Action) -> Result<(), String> {
     control::perform(action)
+}
+
+#[tauri::command]
+pub fn resume_actions() {
+    control::clear_stop();
 }
 
 #[cfg(target_os = "macos")]
@@ -95,4 +109,17 @@ pub fn set_interactive(app: AppHandle, label: String, interactive: bool) -> Resu
         .get_webview_window(&label)
         .ok_or_else(|| "window not found".to_string())?;
     set_interactive_state(&window, interactive).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_rgb_png_to_base64() {
+        let img = DynamicImage::new_rgb8(16, 16);
+        let mut buffer = Cursor::new(Vec::new());
+        assert!(img.write_to(&mut buffer, ImageFormat::Png).is_ok());
+        assert!(!STANDARD.encode(buffer.into_inner()).is_empty());
+    }
 }
