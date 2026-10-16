@@ -7,6 +7,25 @@ export type Legs = {
   durationMs: number;
   facesLeft: boolean;
   target: GridPoint;
+  /**
+   * The point the **next** leg will measure from, in the same sense `durationMs` and `facesLeft`
+   * measure from it: `frozen ?? armedFor` — the re-anchor point after a cancel, the target the leg
+   * in flight was armed for otherwise.
+   *
+   * It is exposed because the caller has a second thing that has to agree with this one down to the
+   * millisecond: §6.2's phase timer, which culls the pet at the end of the exit run. A timer armed
+   * from any other point — the pet's last *destination* while present, say, which is not this value
+   * once a run has begun — is armed for a distance the run is not walking, and then the rig is
+   * unmounted with the pet still on screen (§6.1's symptom). Armed from this, the timer's duration
+   * and the run's declared duration are the same arithmetic on the same two points.
+   *
+   * **It is a target, not the painted position**, and that is the whole of its residual: the pet
+   * interrupted mid-leg is somewhere between this point and `target`, so a leg that starts on that
+   * interruption can be a little fast or a little slow. The alternative is a DOM read per leg, and
+   * this is the value `durationMs` is already computed from — so caller and run agree even when
+   * both are approximate, which is the property that matters.
+   */
+  origin: GridPoint;
   cancel: () => void;
 };
 
@@ -147,5 +166,20 @@ export function useLegs(
     setFrozen(p);
   }, [measure]);
 
-  return { travelling: leg.travelling, durationMs: leg.durationMs, facesLeft: leg.facesLeft, target: frozen ?? target, cancel };
+  // The origin the *next* leg would measure from, read during the render rather than stored: it is
+  // exactly the `from` the guard above computes at the moment it arms one, so a caller that has to
+  // size something to a run in flight (the phase timer) can read the same two points the run will.
+  // Held in the leg state's own terms — `frozen` and `armedFor` — so it moves when they move and at
+  // no other time, which is what makes it stable for the whole of a run: `armedFor` is only written
+  // by an arm, and during a run the target does not change.
+  const origin = frozen ?? leg.armedFor;
+
+  return {
+    travelling: leg.travelling,
+    durationMs: leg.durationMs,
+    facesLeft: leg.facesLeft,
+    target: frozen ?? target,
+    origin,
+    cancel,
+  };
 }

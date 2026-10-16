@@ -13,11 +13,14 @@ export type VisibilityPhase = "in" | "leaving" | "out" | "arriving";
  * walks in from the edge to wherever presence says now, which can be most of the window, while
  * both timers are fed the exit's `legMs`.
  *
- * Deliberately no larger. The caller's anchor is frozen for the whole of a run, since it is the
- * exit geometry for a run that has not begun yet, so a long slack keeps the exit side stale for
- * longer after the pet has arrived. Firing early is the cheaper of the two failures: the target an
- * entrance moves to is always in range, and an in-range target clamps to itself, so a timer that
- * fires early restores `--x`'s clamp without the pet moving a pixel (spec §5.4).
+ * Deliberately no larger. The caller's origin is frozen for the whole of a run — it is the point
+ * that run is measured from — so a long slack keeps the exit geometry stale for longer after the
+ * pet has arrived. Firing early is the cheaper of the two failures, though it is not free: the
+ * target an entrance moves to is always in range, and an in-range value clamps to itself, so a
+ * timer that fires early changes nothing about *where* the pet is asked to go — but the clamp it
+ * restores is a different computed value for `left`, and a changed value can restart the transition
+ * that is already in flight. An early timer does not misposition the pet; it does not follow that
+ * its motion is untouched (spec §5.4).
  */
 const PHASE_SLACK_MS = 250;
 
@@ -32,26 +35,39 @@ const PHASE_SLACK_MS = 250;
  * ```
  *
  * The machine takes and returns **no side**: where the pet leaves by, and therefore where it comes
- * back in from, is the caller's pre-exit anchor, which is the one place it can be frozen without
- * lagging the prop that froze it. A hook-side copy would be the stale one.
+ * back in from, is the caller's origin — the point `useLegs` measures a run from — which is the one
+ * place it can be frozen without lagging the prop that froze it. A hook-side copy would be the
+ * stale one.
  *
  * **The two prop-driven transitions are resolved during the render and the resolved value is what
  * this hook returns** — React's "adjusting state when a prop changes" pattern, the one `useLegs`
  * already uses for the leg, with the state write below added only so the timers' own transitions
  * have something to move. Not returning the resolved phase, and letting the caller see the state
- * one render later, is a real failure and not a matter of taste. `wantVisible` is built from
- * `presence`, and the moment it goes false the pet *is* `hidden` or `aside` — so
- * `resolveLegTarget` answers `HOME_POINT` for it, and a caller that rendered once more with the old
- * phase would hand that home target to two things at once: its anchor, which would read `x: 500`
- * and pin *every* exit to the right edge (`exitSide(500)` is `"right"`), and `useLegs`, whose
- * `armedFor` would then be home — so the run off the edge would be *timed* from home instead of
- * from where the pet stands, and the leaving timer, which the caller measures from the anchor,
- * would fire with the pet still mostly on screen. That is §6.1's symptom — a pet that vanishes
- * mid-run — arrived at from the ordering rather than from a missing leg.
+ * one render later, is a real failure and not a matter of taste, because the target is chosen from
+ * the phase: `wantVisible` is built from `presence`, and the moment it goes false the pet *is*
+ * `hidden` or `aside`, so `resolveLegTarget` answers `HOME_POINT` for it. A caller that rendered once
+ * more on the old phase would arm a leg to home — a walk in the wrong direction, at a duration worth
+ * seconds, retargeted a frame later — and, worse, `useLegs`' `armedFor` would then *be* home. That is
+ * the origin the exit leg is measured from, so the side and the duration of the whole run would come
+ * from a point the pet has never stood on: the exit can leave by the wrong edge, and a pet
+ * interrupted by the exit mid-leg can be timed for a distance it is not walking. (Once a run has
+ * begun, the origin is that run's own target and the timer's duration is the run's declared
+ * duration by construction — this hook's side of the bargain — so the culling failure §6.1 names is
+ * closed by that; what a lagging phase costs is a leg and an origin that should never have existed.)
  *
  * **`legMs` is read when a transition arms its timer, never a dependency.** The value measured at
- * the moment the exit began is the correct one, and a later render passing a different `legMs`
- * must not re-arm the leaving timer shorter and cull the pet mid-run.
+ * the moment a transition began is the correct one for that transition, and a later render passing
+ * a different `legMs` must not re-arm the leaving timer shorter and cull the pet mid-run.
+ *
+ * **The arriving timer is the first frame's leg, not the walk-in's, and that is stated rather than
+ * fixed.** The entrance is two targets — the exit point, then the presence point — and this hook
+ * arms its timer on the render the phase changes, which is the first of them; the walk-in leg is
+ * armed a frame later by `useLegs`, and `useLegs` times it. So a summoned pet can still be walking
+ * under the leg's own timer while this machine is back in `in`. Harmless by construction and not by
+ * luck: `in` is the resting phase, it renders the rig, and the clamp it restores is applied to a
+ * target that is in range and therefore clamps to itself. The alternative — re-arming here when the
+ * leg changes — would need the leg's identity passed in, and the one thing this hook must never do
+ * is re-arm the timer of a leg that is already running.
  */
 export function usePetVisibility(opts: {
   wantVisible: boolean;

@@ -35,10 +35,11 @@ const PET_WIDTH = pet.frameWidth * PET_SCALE;
 const PET_HEIGHT = pet.frameHeight * PET_SCALE;
 
 // Where the pet is *sent*, in presence's own precedence — §4.3's halt, §7's roam and §4's parked
-// rows. §6.2's exit is deliberately *not* a row here: it is a two-frame sequence that begins
-// before this mapping has anything to say, so the call site resolves it and short-circuits the two
-// presences below that own it. Module scope and an if-chain rather than a nested ternary, so each
-// branch can say why it sits where it does; the order is the spec's and is not to be re-derived.
+// rows. §6.2's exit is deliberately *not* a row here: it is a two-frame sequence that begins before
+// this mapping has anything to say, so the call site resolves it and short-circuits the two
+// presences below that own it, `out` included. Module scope and an if-chain rather than a nested
+// ternary, so each branch can say why it sits where it does; the order is the spec's and is not to
+// be re-derived.
 function resolveLegTarget(args: {
   presence: Presence;
   cursorMode: CursorMode;
@@ -74,13 +75,14 @@ function resolveLegTarget(args: {
     // state, no latched mode, and nothing for this file to do.
     return args.cursorMode === "docked" ? HOME_POINT : args.locomotionTarget;
   }
-  // `aside` and `hidden` — the two exit presences. Neither reaches this tail as a *walk*: the exit
-  // gesture is short-circuited at the call site above, where `leaving` targets the exit point and
-  // `arriving` targets the presence point (§6.2-§6.4), so no leg decided here ever runs. `out` is
-  // the one phase that calls this function with either presence, and `out` renders nothing — home
-  // is inert there, and what it leaves behind is only the state the entrance starts from. The
-  // comment stays because its absence would read as an oversight; the `HOME_POINT` does not go
-  // away because `parked` above is a different question with the same answer.
+  // `aside` and `hidden` — the two exit presences. Neither reaches this tail as a *walk*: the call
+  // site above owns every phase these two can be in — the exit point for `leaving`, for `arriving`'s
+  // first frame and for the whole of `out`, the presence target only on `arriving`'s second frame,
+  // and by then presence is neither of these two, since `hidden` and `aside` are exactly the values
+  // that make `wantVisible` false (§6.1-§6.4). So this value is computed on those renders and armed
+  // on none of them; home is inert, which is what the call site's `out` branch is for. The
+  // `HOME_POINT` stays because `parked` above is a different question with the same answer, and this
+  // comment stays because its absence would read as an oversight.
   return HOME_POINT;
 }
 
@@ -192,24 +194,38 @@ export function Pet() {
   const previousTarget = useRef<GridPoint>(locomotionTarget);
   const previousPresence = useRef<Presence>(presence);
 
-  // The pet's last **in-range** position, and the exit's only input (§6.1-§6.2). The exit leg's
-  // target, the side it leaves by and its duration are all read from this ref and never from the
-  // leg's live target: once `leaving` starts, the leg's target *is* the exit point, so
-  // `legDurationMs(legs.target, exitLeg, …)` would collapse to `MIN_LEG_MS` (120ms) and the phase
-  // machine would cull the pet 120ms into a run it has not finished. A ref rather than state,
-  // because nothing renders *from* it; it is updated below, after `useLegs` has answered, and only
-  // while `phase === "in"` — the freeze. That freeze is also what pins the side: a pet that runs
-  // off the right edge cannot flip to the left mid-run, because the anchor stopped moving the
-  // moment the exit began. Seeded with the mount locomotion target, the same value
-  // `previousTarget` starts from, so a pet summoned before it has ever been drawn (a hidden
-  // `cursorVisible` at mount) still has a place to come in from.
+  // Where the pet's runs are measured from, and the exit's only input (§6.1-§6.2). The exit leg's
+  // target, the side it leaves by and its duration are all read from this ref and never from
+  // `legs.target`: once `leaving` starts the leg's target *is* the exit point, so
+  // `legDurationMs(legs.target, exitLeg, …)` collapses to `MIN_LEG_MS` (120ms) and the phase machine
+  // culls the pet 120ms into a run it has not finished.
   //
-  // A write during the render and not an effect, on purpose: it has to be skipped in the *same*
-  // render the exit is decided in, and it is `usePetVisibility`'s resolved phase — not one render
-  // behind it — that makes `phase === "in"` false there. See that hook's doc comment for the two
-  // failing paths (this anchor and `useLegs`' `armedFor`) that make the resolution, rather than a
-  // state that lags a pass, load-bearing.
-  const anchor = useRef<GridPoint>(locomotionTarget);
+  // **It mirrors `legs.origin`, unconditionally, and that is round 2's correction.** This value used
+  // to be written only while `phase === "in"`, from `legs.target` — and both halves of that were
+  // wrong for a run that begins *during* a run. `legs.target` is a destination, so the value was
+  // stale the moment a run began; and the phase gate meant an exit beginning during `arriving` (the
+  // entrance the user interrupts by moving the mouse) never refreshed it at all, so the phase timer
+  // was armed for the pre-exit distance while the run was walking the entrance's — the rig
+  // unmounted mid-window, §6.1's symptom, reached by the path the old rule was written to close.
+  // `legs.origin` is the point `useLegs` itself measures a run from (`frozen ?? armedFor`), so the
+  // side, the exit point and `legMs` are the run's own arithmetic, and the timer's duration is the
+  // run's declared duration by identity rather than by coincidence.
+  //
+  // A ref and not a value read directly, because of an ordering that cannot be untangled: the
+  // geometry depends on the origin, the origin comes out of `useLegs`, and `useLegs` is called
+  // *below* this line — its target is the phase's, so it cannot move up. The read is therefore the
+  // committed value; the write below is unconditional, so the two agree. Leg state changes only
+  // during a render of this component and the mirror is written on every one of them, which means
+  // the value at the render a run begins is the one `useLegs` read when it armed that run. Seeded
+  // with the mount locomotion target, the same value `previousTarget` starts from, so a pet summoned
+  // before it has ever been drawn still has a place to come in from.
+  //
+  // What this does *not* fix, and cannot: `legs.origin` is a target, so a pet interrupted mid-leg is
+  // somewhere between it and the leg's target. The timer and the run agree with each other, but both
+  // are approximate about where the pet was painted — a step fast or slow, and, for a pet picked up
+  // far into a long leg, possibly the farther edge. Bounded by how far into the leg the interruption
+  // came, and the alternative is a DOM read per leg (§5's one read is the cancel's).
+  const origin = useRef<GridPoint>(locomotionTarget);
 
   // §6.2's one visibility bit. The latch (`cursorVisible`) and the away rule (`aside`) are two
   // inputs and one answer, and **the latch itself is never written by the automatic behaviour** —
@@ -217,17 +233,23 @@ export function Pet() {
   // fighting each other.
   const wantVisible = cursorVisible && presence !== "aside";
 
-  // The exit geometry, read from the anchor above. `window.innerWidth` here is the same read
+  // The exit geometry, read from the origin above. `window.innerWidth` here is the same read
   // `useLegs` makes and is safe for the same reason (Task 4): it precedes the commit that writes
-  // the position. `exitPoint` is absolute in `x`, so recomputing this on every render of a run is
-  // a no-op rather than a creep — and the run has to be re-rendered, because `useLegs` feeds
-  // `travelling` back into the pose ladder.
-  const exiting = exitSide(anchor.current.x);
-  const exitLeg = exitPoint(exiting, anchor.current, {
+  // the position. `exitPoint` is absolute in `x` and idempotent — run twice on its own output it
+  // returns that output — so recomputing it on every render of a run is a no-op rather than a creep,
+  // which matters because the run has to be re-rendered (`useLegs` feeds `travelling` back into the
+  // pose ladder) and a target that crept would arm a new leg each time. Idempotence is also what
+  // holds the side still once a run is under way: the origin of a run is the exit point itself, and
+  // `exitSide` of either exit point is the edge that produced it.
+  const exiting = exitSide(origin.current.x);
+  const exitLeg = exitPoint(exiting, origin.current, {
     windowWidth: window.innerWidth,
     halfWidthPx: PET_WIDTH / 2,
   });
-  const legMs = legDurationMs(anchor.current, exitLeg, window.innerWidth);
+  // The duration of a run starting from the origin above — the same two points `useLegs` computes
+  // `durationMs` from, so this is the run's declared duration and not an estimate of it. That
+  // equality is what the leaving timer's correctness rests on.
+  const legMs = legDurationMs(origin.current, exitLeg, window.innerWidth);
 
   const { phase } = usePetVisibility({ wantVisible, legMs, reducedMotion });
 
@@ -252,8 +274,9 @@ export function Pet() {
     return () => setArrived(false);
   }, [phase]);
 
-  // Where presence would send the pet if the exit did not exist. Computed every render and read
-  // only in the phases that are not a run.
+  // Where presence would send the pet if the exit did not exist. Computed every render — one of its
+  // rows reads the ref above — and read only where presence is the whole answer: `in`, and
+  // `arriving`'s second frame. The three exit phases target the exit point instead.
   const presenceTarget = resolveLegTarget({
     presence,
     cursorMode,
@@ -267,19 +290,28 @@ export function Pet() {
   // target — that has no place in a pure presence→target mapping, and splitting one precedence
   // across a function and its call site is how the order gets re-derived. So the mapping keeps its
   // four presence rows and this one expression owns the exit.
+  //
+  // **`out` targets the exit point too, and that is round 2's finding 4.** It used to fall through
+  // to the presence target, which for `hidden` and `aside` is `HOME_POINT` — so the pet stood armed
+  // for home while it was off screen, and the entrance's first frame measured its facing and its
+  // duration from home rather than from the edge it left by. §6.4 wants the pet carried in *from
+  // that edge*, and it now is: `out` leaves `armedFor` at the exit point, so the walk-in leg is
+  // armed from the edge. It also makes the comment above `resolveLegTarget`'s tail true rather than
+  // aspirational — home is computed during `out` and then not used, which is what "inert" means.
   const legTarget =
     phase === "arriving" ? (arrived ? presenceTarget : exitLeg)
     : phase === "leaving" ? exitLeg
+    : phase === "out" ? exitLeg
     : presenceTarget;
 
   // Everything about *how* the pet gets there — the leg's duration, its facing, whether it is
   // still walking, and where it stopped if the leg was cancelled — is the hook's (spec §5).
   const legs = useLegs(legTarget, { reducedMotion, measure });
 
-  // The freeze (see `anchor` above): while the pet is present the anchor follows where the leg is
-  // sending it — `legs.target` is the frozen point after a cancel, which is where the pet actually
-  // stands — and the moment the exit begins it stops.
-  if (phase === "in") anchor.current = legs.target;
+  // The mirror (see the origin ref above): written on every render, from the hook's own value, so
+  // the render after this one measures any run that begins there from the point that run will
+  // actually be armed from.
+  origin.current = legs.origin;
 
   const choice = resolvePetAnimation({
     activity,
@@ -339,10 +371,13 @@ export function Pet() {
   // of §4.3. With the gate the same render resolves to the last in-range point and the pet walks
   // in.
   //
-  // It also makes the file's two refs obey one rule instead of two: `anchor` above already freezes
-  // on `phase === "in"`, and both now hold the last in-range point rather than the leg's live
-  // target. Do not widen this back to the faithful-looking mirror of `legTarget`; `phase` is in
-  // the dependency list for the return trip — the render `arriving` → `in` re-runs this effect, so
+  // This ref and the `origin` above are the file's two pieces of remembered position, and they
+  // remember different things on purpose: this one is a *presence* target, held still through a run
+  // so a halt reuses the leg the pet was already walking; `origin` is the *run* origin, which
+  // follows the leg state every render because the exit has to be measured from where the run will
+  // start. Do not widen this back to the faithful-looking mirror of `legTarget`, and do not
+  // collapse the two; `phase` is in the dependency list for the return trip — the render
+  // `arriving` → `in` re-runs this effect, so
   // the ref picks the presence target back up on that render's commit rather than waiting for the
   // next presence change.
   useEffect(() => {
