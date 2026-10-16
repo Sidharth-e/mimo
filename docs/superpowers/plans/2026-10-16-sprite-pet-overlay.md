@@ -1648,6 +1648,8 @@ Run: `pnpm tauri dev`, then:
 
 Expected: all five behave as they did with the triangle, but with a walking pet.
 
+These five are the **pointer-dependent** shortcuts — the ones whose meaning rides on the thing this task deletes. The app registers seven (verified against `src-tauri/src/lib.rs:21-30`, not against a remembered list), and the other two are deliberately not re-checked here: `⌃⌥T` (talk test → the greet one-shot) and `⌃⌥S` (stop actions → the run's `error` pose) were both verified in Task 8's pose-table step, and neither reads `cursorMode` or the pointer, so deleting the triangle cannot regress them. The scope is stated rather than left implicit because an earlier draft of Task 11's Step 4 named four of the seven and had to be corrected — the word "all" is a claim a reviewer will test.
+
 - [ ] **Step 3: Commit**
 
 ```bash
@@ -1704,6 +1706,8 @@ const panelOnLeft = target.x > 600;
 ```
 
 and use `` `${panelOnLeft ? "right-full mr-3" : "left-full ml-3"}` `` in place of the fixed side classes.
+
+`600` is calibrated rather than arbitrary: the assistant window is sized to the primary monitor, so `600/1000` of its width is the point at which a panel needing `w-[240px]` plus `ml-3`'s 12px stops fitting on the pet's right. Measured against the declared 1440×900 it lands at 864px, leaving 576px of headroom — so it flips comfortably early rather than just in time. Parked for the final review instead of fixed here: the window is resizable, so shrinking it far enough reintroduces an overrun near the right edge. This is a heuristic tuned to the declared size, not a computed fit, and it should not be mistaken for one.
 
 - [ ] **Step 4: Verify by hand**
 
@@ -1778,7 +1782,7 @@ Remove the now-unused `getCurrentWindow` and `ASSISTANT_LABEL` imports from this
 - [ ] **Step 4: Verify the app starts and the pet is intact**
 
 Run: `pnpm test` — Expected: PASS.
-Run: `pnpm build` — Expected: `tsc` reports no unused-import or missing-symbol errors.
+Run: `pnpm exec tsc --noEmit` — Expected: no unused-import or missing-symbol errors. Deliberately **not** `pnpm build`, which the Execution Notes do not name as evidence and whose `package.json` definition is `tsc && vite build`: the extra step runs a full production bundle, which is not this task's concern and reports chunk-size noise about the 2.24 MB sheet. The stated purpose is served by `tsc` alone, because `tsconfig.json:19-20` sets `noUnusedLocals` and `noUnusedParameters` — those fail on exactly the leftovers this task can create, such as a stranded `getCurrentWindow` or `ASSISTANT_LABEL` import in `App.tsx`.
 Run: `cargo check --manifest-path src-tauri/Cargo.toml` — Expected: no errors and no warnings. This is this task's real automated evidence, and the Execution Notes promise it here for a reason: Task 11 is the only task that touches Rust, and its failure mode is a compile error or a startup panic — neither of which `pnpm test` or `tsc` can see. Deleting `OVERLAY_LABEL` while leaving a use behind, or leaving the `expect` on a window that no longer exists, fails here instead of in a GUI nobody is watching.
 Run: `pnpm tauri dev`.
 Expected:
