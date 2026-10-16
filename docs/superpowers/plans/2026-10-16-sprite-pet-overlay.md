@@ -1648,7 +1648,7 @@ Run: `pnpm tauri dev`, then:
 
 Expected: all five behave as they did with the triangle, but with a walking pet.
 
-These five are the **pointer-dependent** shortcuts — the ones whose meaning rides on the thing this task deletes. The app registers seven (verified against `src-tauri/src/lib.rs:21-30`, not against a remembered list), and the other two are deliberately not re-checked here: `⌃⌥T` (talk test → the greet one-shot) and `⌃⌥S` (stop actions → the run's `error` pose) were both verified in Task 8's pose-table step, and neither reads `cursorMode` or the pointer, so deleting the triangle cannot regress them. The scope is stated rather than left implicit because an earlier draft of Task 11's Step 4 named four of the seven and had to be corrected — the word "all" is a claim a reviewer will test.
+These five are the **pointer-dependent** shortcuts — the ones whose meaning rides on the thing this task deletes. The app registers seven (verified against `src-tauri/src/lib.rs:21-30`, not against a remembered list), and the other two are deliberately not re-checked here: `⌃⌥T` (talk test → the greet one-shot) and `⌃⌥S` (stop actions → the run's `error` pose) are already covered by Task 8's pose-table step, and neither reads `cursorMode` or the pointer, so deleting the triangle cannot regress them. The scope is stated rather than left implicit because an earlier draft of Task 11's Step 4 named four of the seven and had to be corrected — the word "all" is a claim a reviewer will test.
 
 - [ ] **Step 3: Commit**
 
