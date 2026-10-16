@@ -1168,11 +1168,37 @@ In `src/features/assistant/tools.ts`, around the existing computer-controlling b
 useAssistantStore.getState().setActivity("acting");
 // in the existing catch at ~line 428, before returning the error result
 useAssistantStore.getState().setActivity("error");
-// after the branch settles without error
-useAssistantStore.getState().setActivity("idle");
+// after the branch settles without error, control returns to the agent loop,
+// which is about to make another model request — so the honest resting state is
+// "thinking", not "idle". Idling here would pose the pet idle for the whole
+// round-trip, seconds long, while the assistant is visibly working.
+useAssistantStore.getState().setActivity("thinking");
 ```
 
-In `src/features/assistant/agent.ts`, set `"thinking"` when the model request begins and `"idle"` when the run finishes, both via `useAssistantStore.getState().setActivity(...)`.
+In `src/features/assistant/agent.ts`, `askAssistant` is the single funnel every run passes through, so it owns the terminal state. Set `"thinking"` once before the round loop, and derive the terminal value in the existing `finally` from a `failed` flag rather than assigning at each exit — the run returns the literal `"Stopped"` from five sites inside the loop (lines 61, 66, 87, 91, 107) and from the abort branch of its catch (106-108), and a per-site assignment would be seven copies of one fact:
+
+```ts
+let failed = false;
+// ... and setActivity("thinking") before the round loop
+  } catch (error) {
+    failed = true;
+    if (controller.signal.aborted) {
+      return "Stopped";
+    }
+    throw error;
+  } finally {
+    if (activeAbortController === controller) {
+      activeAbortController = null;
+      useAssistantStore
+        .getState()
+        .setActivity(controller.signal.aborted || failed ? "error" : "idle");
+    }
+  }
+```
+
+`controller.signal.aborted` is true for every one of those five in-loop returns *and* for the abort-throw, while `failed` adds the network throw — so the expression covers all seven terminal paths, and normal completion falls through to `"idle"`. Keeping the assignment **inside** the existing `activeAbortController === controller` guard is load-bearing: line 44 aborts the previous run when a new request arrives, so without the guard a superseded run's `finally` would overwrite the state of the run that replaced it.
+
+Spec §10.2 row 5 needs this. "The run errored **or was stopped**" is a single condition whose signal is this field, and the stop path has no other way to reach it — `stopComputerControl` (`store.ts:120-134`) writes only `bubble: "Stopped"`, and §10.2 forecloses reading that, calling bubble-sniffing "the wrong foundation".
 
 - [ ] **Step 6: Verify the wiring by hand**
 
