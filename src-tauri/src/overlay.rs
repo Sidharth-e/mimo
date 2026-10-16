@@ -10,7 +10,7 @@ use tauri::WebviewWindow;
 tauri_nspanel::tauri_panel! {
     panel!(OverlayPanel {
         config: {
-            can_become_key_window: false,
+            can_become_key_window: true,
             is_floating_panel: true
         }
     })

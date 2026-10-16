@@ -24,6 +24,11 @@ tauri-plugin-global-shortcut = "2"
 sysinfo = "0.39"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+xcap = "0.9"
+enigo = "0.6"
+base64 = "0.22"
+keyring = "4.2.0"
+tauri-plugin-http = "2.8.3"
 
 # NOTE: pin `windows` to the same major/minor Tauri itself uses (see `cargo tree -i windows`).
 # Tauri 2.12 re-exports `windows::Win32::Foundation::HWND` from 0.62, so a different version

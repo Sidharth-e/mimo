@@ -1,0 +1,122 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light;
+  --background: #f6f7fb;
+  --surface: rgb(255 255 255 / 0.92);
+  --foreground: #12161f;
+  --muted: #5d677c;
+  --border: rgb(18 22 31 / 0.12);
+  --primary: #3b5bdb;
+  --primary-foreground: #ffffff;
+  --secondary: #e4e8f3;
+  --secondary-foreground: #12161f;
+  --tertiary: #7048e8;
+  --success: #2f9e63;
+  --warning: #d9822b;
+  --error: #d6403a;
+  --info: #1c7ed6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --background: #0b0e13;
+    --surface: rgb(17 21 29 / 0.92);
+    --foreground: #e8ecf3;
+    --muted: #8f9ab0;
+    --border: rgb(232 236 243 / 0.12);
+    --primary: #7c93f5;
+    --primary-foreground: #0b0e13;
+    --secondary: #232a38;
+    --secondary-foreground: #e8ecf3;
+    --tertiary: #a78bfa;
+    --success: #5cc48c;
+    --warning: #e5a450;
+    --error: #ee6a62;
+    --info: #5aa9ee;
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-surface: var(--surface);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-border: var(--border);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-tertiary: var(--tertiary);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-error: var(--error);
+  --color-info: var(--info);
+  --font-sans: ui-sans-serif, -apple-system, "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, "Cascadia Mono", Consolas, monospace;
+}
+
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background: transparent;
+  }
+
+  body {
+    overflow: hidden;
+    font-family: var(--font-sans);
+    color: var(--foreground);
+    user-select: none;
+    -webkit-user-select: none;
+    cursor: default;
+  }
+}
+
+@utility surface {
+  @apply rounded-xl border border-border bg-surface shadow-lg;
+}
+
+@utility btn {
+  @apply inline-flex items-center justify-center rounded-lg px-3 py-1.5 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary disabled:opacity-50;
+}
+
+@utility btn-primary {
+  @apply btn bg-primary text-primary-foreground hover:opacity-90;
+}
+
+@utility btn-secondary {
+  @apply btn bg-secondary text-secondary-foreground hover:opacity-90;
+}
+
+@utility btn-danger {
+  @apply btn bg-error text-primary-foreground hover:opacity-90;
+}
+
+@utility field {
+  @apply w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted focus-visible:outline-2 focus-visible:outline-primary;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+@utility label-caption {
+  @apply text-[10px] font-medium tracking-wide text-muted;
+}
+
+@utility num {
+  @apply font-mono tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+    animation: none !important;
+  }
+}

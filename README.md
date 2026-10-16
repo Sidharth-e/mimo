@@ -10,6 +10,7 @@ Built on Tauri 2 + React.
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+Shift+O` | Toggle edit mode (unlocks click-through so you can drag the overlay) |
+| `Alt+Space` | Open the assistant prompt (`Esc` closes it) |
 | `Ctrl+Shift+Q` | Quit |
 
 `Ctrl+Shift+Q` exists because the app runs as a macOS *accessory*: no Dock icon, no menu
@@ -76,6 +77,20 @@ there is no equivalent, so real FPS is Windows-only by necessity and should be g
 - If the overlay misbehaves when switching Spaces on recent macOS, `tauri-nspanel` converts
   the window into a true non-activating `NSPanel` and is the most robust option. Its API
   changes between versions, so check its README.
+
+## AI assistant
+
+`Alt+Space` opens a prompt. The assistant (Ollama cloud, vision + tool calling) can look at the
+screen, point at things with its own cursor, answer in a speech bubble, and, after you approve
+each action in a dialog, click, type, press shortcuts, scroll and open URLs or apps.
+
+Press `Alt+Space`; on first run the settings panel asks for your Ollama API key and model
+(default `qwen3-vl:235b`). The key is stored in the OS keychain, never in a file or env var;
+the gear button reopens settings.
+
+macOS needs **Screen Recording** (screenshots) and **Accessibility** (input control) granted to
+the app. The overlay now covers the primary monitor and is click-through except while the prompt
+or an approval dialog is open.
 
 ## Develop
 

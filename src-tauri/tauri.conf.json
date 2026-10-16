@@ -29,10 +29,28 @@
         "resizable": false,
         "maximizable": false,
         "minimizable": false
+      },
+      {
+        "label": "assistant",
+        "title": "mimo assistant",
+        "width": 1440,
+        "height": 900,
+        "x": 0,
+        "y": 0,
+        "transparent": true,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "focus": false,
+        "acceptFirstMouse": true,
+        "resizable": false,
+        "maximizable": false,
+        "minimizable": false
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost https://ollama.com ws://localhost:1420 http://localhost:1420"
     }
   },
   "bundle": {
