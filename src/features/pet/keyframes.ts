@@ -57,8 +57,9 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
     // explicit `100%` keyframe the UA *synthesizes* `to` from this same cascaded value, so
     // `forwards` holds exactly what `none` reverts to — measured inert. Setting the value here
     // is what makes the hold correct, and it agrees with the last interval rather than fighting
-    // it: `step-end` already holds frame N-1 from (N-1)/N through 100%, so the pose does not
-    // change as the animation ends.
+    // it: `step-end` holds frame N-1 across the last interval, and the synthesized `to` — the
+    // same value — is what holds at exactly 100%, so the pose does not change as the animation
+    // ends.
     // On an *infinite* rule this declaration is not a boundary fix, and it is worth saying so
     // because it reads like one. The synthesized `to` is never instantiated there: at the
     // iteration boundary the animation has already advanced to the next iteration's progress 0,

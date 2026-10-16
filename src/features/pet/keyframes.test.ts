@@ -93,13 +93,18 @@ describe("iteration counts", () => {
 });
 
 describe("the resting frame", () => {
-  it("rests an infinite animation in its own rows, not on cell (0,0)", () => {
-    // `gaze` is 16 frames of row 9, so its last frame is index 15: row 10, column 7. The
+  it("rests a clocked multi-row animation on its true last cell", () => {
+    // `gaze` is 16 frames starting at row 9, so its last frame wraps to row 10, column 7. The
     // load-bearing term is the *y* one — the resting position must stay in gaze's own rows.
-    // This is not about the loop boundary: the synthesized `to` is never instantiated for an
-    // infinite animation, because at the boundary the iteration has already advanced to
-    // progress 0, which is the row's frame 0 either way. What it pins is that an element
-    // nothing is driving shows a pose from this animation's row rather than cell (0,0).
+    // This is a **generator** invariant, not a runtime one, and it should be honest about that:
+    // a clocked `gaze` is unreachable in the app (the bundled manifest declares it `loopMs: 0`,
+    // taking the static branch) and nothing else can undrive a clocked rule — no
+    // `animation-play-state`, no writer of `--pet-slowdown: 0`, and `globals.css`'s
+    // reduce-motion carve-out is `*:not(.pet-sprite)`, so the sprite keeps animating.
+    // It earns its place because it is the only assertion that proves the rest index goes
+    // through `frameOffset`: a generator computing the rest as `(animation.row, frames - 1)`
+    // satisfies every other assertion in this file, and the row-major wrap is otherwise
+    // covered only as arithmetic in the `frameOffset` test.
     expect(css).toContain(
       ".pet-anim-gaze {\n  background-position: calc(-192px * var(--pet-scale) * 7) calc(-208px * var(--pet-scale) * 10);",
     );
