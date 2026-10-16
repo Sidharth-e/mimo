@@ -1540,8 +1540,24 @@ export function Pet() {
   const name = choice.name === "run" ? (facesLeft ? "runRight" : "runLeft") : choice.name;
 
   return (
+    // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
+    // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
+    // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` puts 114px of a 156px
+    // pet below the window's bottom edge. Only the head shows, at rest, on any real display,
+    // because `fit_to_primary_monitor` sizes the window to the monitor. `PointerCursor` got
+    // away with the same anchor only by being 40px tall.
+    // Rejected alternatives, recorded so they are not re-proposed: raising `HOME_POINT.y`
+    // fixes the home case alone and leaves the pet clipped whenever the pointer itself is
+    // low, in both `follow` and `point_at`; `-translate-y-1/2` (centre anchor) still clips
+    // 36px at home and additionally covers the very thing being pointed at, which is the
+    // opposite of an indicator's job. Anchoring the feet puts the pet's body *above* the
+    // coordinate, so the target stays visible beneath it in every mode.
+    // The two-axis pair matters too: `-translate-x-1/2` centres the pet horizontally, so
+    // home is centred rather than offset 72px right by the sprite's own width.
+    // The flip is unaffected — it lives on `PetSprite`'s own `scaleX(-1)`, not here — and
+    // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
     <div
-      className="pointer-events-none fixed top-(--y) left-(--x) transition-[top,left] ease-out duration-500"
+      className="pointer-events-none fixed top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out duration-500"
       style={{ "--x": `${target.x / 10}%`, "--y": `${target.y / 10}%` } as React.CSSProperties}
     >
       <PetSprite
@@ -1576,7 +1592,7 @@ Run: `pnpm test`
 Expected: PASS.
 
 Run: `pnpm tauri dev`
-Expected: a pet sitting at `HOME_POINT` (bottom-centre), cycling through its idle row — visibly breathing/looping, not a frozen frame. Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse and **faces the way it is going** — moving left, its legs must run leftward, not rightward, and its body must lead with the left side. This is the pairing most likely to look wrong while still animating: the sprite is mirrored by the container and the row is the opposite direction's, so the two only cancel out if both are applied. If the pet appears to moonwalk — gliding left while its legs run right — they are inverted. Confirm it also mirrors while idling and greeting, so every pose faces the travel direction.
+Expected: a pet sitting at `HOME_POINT` (bottom-centre), **wholly inside the window — the entire pet, feet to head, not just its head above the bottom edge**, cycling through its idle row — visibly breathing/looping, not a frozen frame. The clipping half of that is the check that the rig's `-translate-x-1/2 -translate-y-full` is present: without it the pet is 73% below the window bottom at rest, which is easy to mistake for "the pet is small" rather than "the pet is cut off". Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse and **faces the way it is going** — moving left, its legs must run leftward, not rightward, and its body must lead with the left side. This is the pairing most likely to look wrong while still animating: the sprite is mirrored by the container and the row is the opposite direction's, so the two only cancel out if both are applied. If the pet appears to moonwalk — gliding left while its legs run right — they are inverted. Confirm it also mirrors while idling and greeting, so every pose faces the travel direction. While following, also drive the pointer to the **bottom edge of the screen** and confirm the pet stays fully visible there — that is the case a raised `HOME_POINT.y` would have left broken.
 
 Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
 
