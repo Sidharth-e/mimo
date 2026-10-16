@@ -450,8 +450,18 @@ describe("the resting frame", () => {
 });
 
 describe("externally driven animations", () => {
+  // `idle` is declared because the schema requires it (Task 1), and it is *also* zero-length
+  // here: a clocked `idle` would emit an `animation:` line and defeat this block's assertion.
+  // Spreading `pet` copies id and geometry but *replaces* `animations`, so a `gaze`-only
+  // record no longer parses — the fixture needs the key at all only because of that check.
   const clockless = petStylesheet(
-    parsePetManifest({ ...pet, animations: { gaze: { row: 9, frames: 16, loopMs: 0 } } }),
+    parsePetManifest({
+      ...pet,
+      animations: {
+        idle: { row: 0, frames: 6, loopMs: 0 },
+        gaze: { row: 9, frames: 16, loopMs: 0 },
+      },
+    }),
     "/assets/pets/mimo/spritesheet.webp",
   );
 
@@ -1490,12 +1500,16 @@ export function PetSprite({
   flip: boolean;
   onAnimationEnd?: () => void;
 }) {
-  // A pet that does not declare the chosen animation idles instead of rendering an empty
-  // background. `animationAt` is the boundary — and the fallback is *guaranteed* to resolve,
-  // rather than merely likely to: `petManifestSchema` rejects a pet that does not declare
-  // `idle` (Task 1), so `IDLE_FALLBACK` is never itself a miss. Without that schema check
-  // this line would hand `animationClassName` a name the stylesheet has no rule for, and the
-  // sprite would freeze on a single valid-looking cell with no animation applied.
+  // A pet that does not declare the chosen animation idles instead of sitting frozen on a
+  // static frame. The fallback is not about avoiding a blank box — an undeclared id yields a
+  // class with no rule, so the element falls back to `background-position`'s initial value,
+  // cell (row 0, column 0), which is a perfectly valid frame — but about keeping the pet
+  // *looping*: without it the pet holds that one cell instead of breathing. `animationAt` is
+  // the boundary, and the fallback is *guaranteed* to resolve rather than merely likely to:
+  // `petManifestSchema` rejects a pet that does not declare `idle` (Task 1), so `IDLE_FALLBACK`
+  // is never itself a miss. Without that schema check this line would hand
+  // `animationClassName` a name the stylesheet has no rule for — exactly the frozen-cell case
+  // above, and it would resolve silently.
   const resolved = animationAt(pet, animation) ? animation : IDLE_FALLBACK;
 
   return (
