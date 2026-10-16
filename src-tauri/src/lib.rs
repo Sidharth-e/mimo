@@ -7,9 +7,6 @@ mod stats;
 use tauri::{Emitter, Manager};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
-/// Label of the overlay window. Must match `tauri.conf.json`.
-const OVERLAY_LABEL: &str = "overlay";
-
 /// Label of the fullscreen, click-through assistant window. Must match `tauri.conf.json`.
 pub(crate) const ASSISTANT_LABEL: &str = "assistant";
 
@@ -91,22 +88,18 @@ pub fn run() {
             app.handle()
                 .set_activation_policy(tauri::ActivationPolicy::Accessory)?;
 
-            let hud = app
-                .get_webview_window(OVERLAY_LABEL)
-                .expect("the `overlay` window is declared in tauri.conf.json");
             let assistant = app
                 .get_webview_window(ASSISTANT_LABEL)
                 .expect("the `assistant` window is declared in tauri.conf.json");
 
             fit_to_primary_monitor(&assistant);
             assistant.set_ignore_cursor_events(true)?;
-            overlay::apply(&hud);
             overlay::apply(&assistant);
 
             // Games re-assert their own z-order constantly, so topmost has to be refreshed.
             // `overlay::apply` must run on the main thread. Using it instead of
             // `set_always_on_top` matters on macOS, where that call resets the window level.
-            let windows = vec![hud, assistant];
+            let windows = vec![assistant];
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(2));
