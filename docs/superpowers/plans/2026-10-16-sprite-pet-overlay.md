@@ -1164,7 +1164,7 @@ Spec §10.2 needs state that does not exist: `runTool` is invisible to React, an
 **Files:**
 - Modify: `src/features/assistant/store.ts`
 - Modify: `src/features/assistant/agent.ts`
-- Modify: `src/features/assistant/tools.ts:425-430`
+- Modify: `src/features/assistant/tools.ts:412-432`
 - Test: `src/features/assistant/store.test.ts` (create)
 
 **Interfaces:**
@@ -1184,8 +1184,12 @@ describe("activity", () => {
     useAssistantStore.setState({ activity: "idle" });
   });
 
+  // `getInitialState` rather than `getState`: the `beforeEach` above runs before this
+  // test too, so asserting `getState().activity` here would only be asserting that the
+  // reset worked — it would keep passing if the store's declared default were changed
+  // to any value the reset also writes.
   it("defaults to idle", () => {
-    expect(useAssistantStore.getState().activity).toBe("idle");
+    expect(useAssistantStore.getInitialState().activity).toBe("idle");
   });
 
   it("accepts a new activity", () => {
@@ -1208,7 +1212,7 @@ Expected: FAIL — `activity` is `undefined`.
 
 - [ ] **Step 3: Add `activity` to the store**
 
-In `src/features/assistant/store.ts`, import `PetActivity` from `../pet/state`, add `activity: PetActivity` to the store type, initialize it to `"idle"`, and add:
+In `src/features/assistant/store.ts`, import `PetActivity` from `../pet/state` (it is exported at `state.ts:3`), add `activity: PetActivity` **and** `setActivity: (activity: PetActivity) => void` to the store type, initialize `activity` to `"idle"` in the initial state, and add the setter:
 
 ```ts
 setActivity: (activity) => set({ activity }),
