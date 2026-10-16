@@ -45,7 +45,11 @@ fn toggle_edit_mode(window: &WebviewWindow) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_nspanel::init());
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .manage(stats::start())
@@ -68,12 +72,14 @@ pub fn run() {
             window.set_ignore_cursor_events(true)?;
 
             // Games re-assert their own z-order constantly, so topmost has to be refreshed.
-            // This only queues a message onto the event loop, so any thread is fine.
+            // `overlay::apply` must run on the main thread. Using it instead of
+            // `set_always_on_top` matters on macOS, where that call resets the window level.
             let topmost = window.clone();
             std::thread::spawn(move || {
                 loop {
                     std::thread::sleep(std::time::Duration::from_secs(2));
-                    let _ = topmost.set_always_on_top(true);
+                    let target = topmost.clone();
+                    let _ = topmost.run_on_main_thread(move || overlay::refresh(&target));
                 }
             });
 

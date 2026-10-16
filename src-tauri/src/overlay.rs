@@ -6,9 +6,15 @@
 
 use tauri::WebviewWindow;
 
-/// Window level macOS needs to sit above normal windows without becoming an alert.
 #[cfg(target_os = "macos")]
-use objc2_app_kit::NSStatusWindowLevel;
+tauri_nspanel::tauri_panel! {
+    panel!(OverlayPanel {
+        config: {
+            can_become_key_window: false,
+            is_floating_panel: true
+        }
+    })
+}
 
 /// Marks the window as a non-activating, non-enumerated topmost window.
 #[cfg(windows)]
@@ -46,30 +52,48 @@ pub fn apply(window: &WebviewWindow) {
     }
 }
 
-/// Joins every Space and floats above fullscreen Spaces.
+/// Converts the window into a non-activating `NSPanel` that joins every Space and floats
+/// above fullscreen Spaces. A plain `NSWindow` is never composited over another app's
+/// fullscreen Space, regardless of level or collection behaviour.
 #[cfg(target_os = "macos")]
 pub fn apply(window: &WebviewWindow) {
-    use objc2_app_kit::{NSWindow, NSWindowCollectionBehavior as Behavior};
+    use tauri_nspanel::{CollectionBehavior, PanelLevel, StyleMask, WebviewWindowExt};
 
-    let Ok(ptr) = window.ns_window() else {
+    let Ok(panel) = window.to_panel::<OverlayPanel>() else {
         return;
     };
 
-    // SAFETY: `setup` runs on the main thread, which is what `NSWindow` is confined to
-    // (`#[thread_kind = MainThreadOnly]` is why this needs `unsafe` at all). The pointer is
-    // the live NSWindow tao owns for the lifetime of the window, and we only call two
-    // setters on it without retaining it, so the borrow cannot outlive the window.
-    let ns_window: &NSWindow = unsafe { &*(ptr as *mut NSWindow) };
-
-    ns_window.setLevel(NSStatusWindowLevel);
-    ns_window.setCollectionBehavior(
-        Behavior::CanJoinAllSpaces
-            | Behavior::FullScreenAuxiliary
-            | Behavior::Stationary
-            | Behavior::IgnoresCycle,
+    panel.set_level(PanelLevel::Status.value());
+    let _ = panel.add_style_mask(StyleMask::empty().nonactivating_panel().into());
+    panel.set_collection_behavior(
+        CollectionBehavior::new()
+            .can_join_all_spaces()
+            .full_screen_auxiliary()
+            .stationary()
+            .ignores_cycle()
+            .into(),
     );
+}
+
+/// Re-asserts the window level, which other apps can displace.
+#[cfg(target_os = "macos")]
+pub fn refresh(window: &WebviewWindow) {
+    use tauri::Manager;
+    use tauri_nspanel::{ManagerExt, PanelLevel};
+
+    if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+        panel.set_level(PanelLevel::Status.value());
+    }
+}
+
+#[cfg(windows)]
+pub fn refresh(window: &WebviewWindow) {
+    apply(window);
 }
 
 /// Linux relies on the WM honouring `alwaysOnTop`; nothing extra to do.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn apply(_window: &WebviewWindow) {}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn refresh(_window: &WebviewWindow) {}
