@@ -1,0 +1,103 @@
+import { describe, expect, it } from "vitest";
+import { PET_SCALE, animationClassName, petStylesheet } from "./keyframes";
+import { parsePetManifest } from "./manifest";
+
+const pet = parsePetManifest({
+  id: "mimo-pet",
+  displayName: "Mimo",
+  spritesheet: "spritesheet.webp",
+  frameWidth: 192,
+  frameHeight: 208,
+  columns: 8,
+  animations: {
+    idle: { row: 0, frames: 6, loopMs: 5500 },
+    greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
+    gaze: { row: 9, frames: 16, loopMs: 1000 },
+  },
+});
+
+const css = petStylesheet(pet, "/assets/pets/mimo/spritesheet.webp");
+
+describe("the spritesheet rule", () => {
+  it("sizes the sprite to one scaled frame", () => {
+    expect(css).toContain("width: calc(192px * var(--pet-scale))");
+    expect(css).toContain("height: calc(208px * var(--pet-scale))");
+  });
+
+  it("scales the background by the sheet width and lets auto derive the height", () => {
+    expect(css).toContain("background-size: calc(1536px * var(--pet-scale)) auto");
+  });
+
+  it("references the bundled sheet url", () => {
+    expect(css).toContain('url("/assets/pets/mimo/spritesheet.webp")');
+  });
+
+  it("ships a 0.75 default scale token", () => {
+    expect(PET_SCALE).toBe(0.75);
+  });
+
+  it("defines the scale token inside the rule, so it cannot collapse to zero width", () => {
+    expect(css).toContain("--pet-scale: 0.75");
+  });
+});
+
+describe("one keyframes block per animation", () => {
+  it("emits evenly spaced selectors, one per frame, excluding the last", () => {
+    // 6 frames -> 0, 16.6667, 33.3333, 50, 66.6667, 83.3333
+    expect(css).toContain("0% {");
+    expect(css).toContain("83.3333% {");
+    expect(css).not.toContain("100% {");
+  });
+
+  it("steps the position along the animation's row", () => {
+    expect(css).toContain(
+      "background-position: calc(-192px * var(--pet-scale) * 2) calc(-208px * var(--pet-scale) * 0)",
+    );
+  });
+
+  it("wraps the 16-frame gaze strip from row 9 into row 10", () => {
+    expect(css).toContain(
+      "background-position: calc(-192px * var(--pet-scale) * 0) calc(-208px * var(--pet-scale) * 10)",
+    );
+  });
+
+  it("uses step-end so each interval holds the frame that opened it", () => {
+    expect(css).toContain("step-end");
+    expect(css).not.toContain("steps(");
+  });
+});
+
+describe("iteration counts", () => {
+  it("loops forever when iterations is absent", () => {
+    expect(css).toContain(
+      "animation: pet-anim-idle calc(5500ms * var(--pet-slowdown, 1)) step-end infinite",
+    );
+  });
+
+  it("honours a declared iteration count", () => {
+    expect(css).toContain(
+      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2",
+    );
+  });
+});
+
+describe("externally driven animations", () => {
+  const clockless = petStylesheet(
+    parsePetManifest({ ...pet, animations: { gaze: { row: 9, frames: 16, loopMs: 0 } } }),
+    "/assets/pets/mimo/spritesheet.webp",
+  );
+
+  it("emits no CSS animation for a zero-length loop", () => {
+    expect(clockless).not.toContain("animation:");
+  });
+
+  it("still pins the static frame, so the sprite is not blank", () => {
+    expect(clockless).toContain("background-position: calc(-192px * var(--pet-scale) * 0)");
+  });
+});
+
+describe("animationClassName", () => {
+  it("prefixes the manifest name", () => {
+    expect(animationClassName("runLeft")).toBe("pet-anim-runLeft");
+  });
+});
