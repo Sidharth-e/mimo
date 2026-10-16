@@ -7,12 +7,18 @@ import { useCursorPosition } from "../assistant/useAssistant";
 import { aggregateTone, type Tone } from "../hud/tone";
 import { useSystemStats } from "../hud/useSystemStats";
 import { PetSprite, usePetStylesheet } from "./PetSprite";
+import { PET_SCALE } from "./keyframes";
 import { resolveLocomotion } from "./locomotion";
 import { parsePetManifest } from "./manifest";
 import { resolvePetAnimation } from "./state";
 import { usePrefersReducedMotion } from "./useReducedMotion";
 
 const pet = parsePetManifest(petJson);
+
+// The rig's clamp below needs the pet's rendered box in CSS pixels, not its grid position:
+// 144 × 156 for the bundled sheet at `PET_SCALE` 0.75.
+const PET_WIDTH = pet.frameWidth * PET_SCALE;
+const PET_HEIGHT = pet.frameHeight * PET_SCALE;
 
 export function Pet() {
   usePetStylesheet(pet, spritesheetUrl);
@@ -104,7 +110,20 @@ export function Pet() {
     // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
     <div
       className="pointer-events-none fixed top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out duration-500"
-      style={{ "--x": `${target.x / 10}%`, "--y": `${target.y / 10}%` } as React.CSSProperties}
+      // The clamp is what makes "the pet is the pointer" survive the screen's edges, and it
+      // is not optional. `clampPoint` holds the coordinate inside 0-1000, but **0 is a legal
+      // coordinate**, and a feet-anchored pet at `top: 0` sits *entirely* above the window
+      // — while the pointer spends real time at the top edge, on every menu bar and browser
+      // tab. `x: 0` and `x: 1000` are the same problem sideways: a bottom-centre anchor
+      // hangs half the pet off the left or right. Clamping the anchor against the pet's own
+      // box turns "usually on screen" into "wholly on screen in every mode", and it does so
+      // without touching `resolveLocomotion`, whose output stays a clean grid coordinate.
+      // `clamp()` resolves rather than failing even if min exceeds max on a window narrower
+      // than the pet, so there is no invalid-value branch to handle.
+      style={{
+        "--x": `clamp(${PET_WIDTH / 2}px, ${target.x / 10}%, calc(100% - ${PET_WIDTH / 2}px))`,
+        "--y": `clamp(${PET_HEIGHT}px, ${target.y / 10}%, 100%)`,
+      } as React.CSSProperties}
     >
       <PetSprite
         pet={pet}
