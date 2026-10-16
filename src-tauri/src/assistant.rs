@@ -73,8 +73,16 @@ pub fn cursor_position() -> Option<GridPoint> {
 }
 
 #[tauri::command]
-pub fn perform_action(action: Action) -> Result<(), String> {
-    control::perform(action)
+pub async fn perform_action(app: AppHandle, action: Action) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(crate::ASSISTANT_LABEL) {
+        let _ = set_interactive_state(&window, false);
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        control::perform(action)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -90,17 +98,32 @@ fn focus(window: &WebviewWindow) {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn blur(window: &WebviewWindow) {
+    use tauri_nspanel::ManagerExt;
+    if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+        panel.resign_key_window();
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn focus(window: &WebviewWindow) {
     let _ = window.set_focus();
 }
 
+#[cfg(not(target_os = "macos"))]
+fn blur(_window: &WebviewWindow) {}
+
 pub fn set_interactive_state(window: &WebviewWindow, interactive: bool) -> tauri::Result<()> {
-    window.set_ignore_cursor_events(!interactive)?;
-    if interactive {
-        focus(window);
-    }
-    Ok(())
+    let target = window.clone();
+    window.run_on_main_thread(move || {
+        let _ = target.set_ignore_cursor_events(!interactive);
+        if interactive {
+            focus(&target);
+        } else {
+            blur(&target);
+        }
+    })
 }
 
 #[tauri::command]

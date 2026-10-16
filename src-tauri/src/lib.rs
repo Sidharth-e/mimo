@@ -11,7 +11,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 const OVERLAY_LABEL: &str = "overlay";
 
 /// Label of the fullscreen, click-through assistant window. Must match `tauri.conf.json`.
-const ASSISTANT_LABEL: &str = "assistant";
+pub(crate) const ASSISTANT_LABEL: &str = "assistant";
 
 /// Quit, i.e. Ctrl+Shift+Q.
 ///

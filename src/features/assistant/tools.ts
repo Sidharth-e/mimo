@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { captureScreen, performAction, type OverlayAction } from "../../lib/tauri";
+import { captureScreen, performAction, setInteractive, type OverlayAction } from "../../lib/tauri";
 import { useAssistantStore } from "./store";
 
 const gridCoord = z.coerce.number().min(0).max(1000);
@@ -8,16 +8,27 @@ const pointSchema = z.object({ x: gridCoord, y: gridCoord });
 const clickSchema = pointSchema.extend({
   button: z.enum(["left", "right"]).optional(),
   double: z.boolean().optional(),
+  reason: z.string().optional(),
+  important: z.boolean().optional(),
 });
 const dragSchema = z.object({
   from_x: gridCoord,
   from_y: gridCoord,
   to_x: gridCoord,
   to_y: gridCoord,
+  reason: z.string().optional(),
+  important: z.boolean().optional(),
 });
 const typeTextSchema = z.object({
   text: z.string().max(2000),
   press_return: z.boolean().optional(),
+  reason: z.string().optional(),
+  important: z.boolean().optional(),
+});
+const pressKeysSchema = z.object({
+  keys: z.string().max(64),
+  reason: z.string().optional(),
+  important: z.boolean().optional(),
 });
 const scrollSchema = z.object({
   amount: z.coerce.number().default(3),
@@ -25,6 +36,79 @@ const scrollSchema = z.object({
   x: gridCoord.optional(),
   y: gridCoord.optional(),
 });
+
+const IMPORTANT_TASK_PATTERN =
+  /\b(delete|deleting|remove|removing|trash|erase|erasing|clear|clearing|close|closing|quit|quitting|exit|exiting|save|saving|overwrite|overwriting|uninstall|reset|resetting|format|formatting|discard|discarding)\b/i;
+
+const IMPORTANT_SHORTCUTS = new Set([
+  "cmd+w",
+  "ctrl+w",
+  "cmd+q",
+  "alt+f4",
+  "cmd+s",
+  "ctrl+s",
+  "cmd+shift+s",
+  "ctrl+shift+s",
+  "cmd+backspace",
+  "cmd+delete",
+  "cmd+option+esc",
+]);
+
+function normalizeChord(keys: string): string {
+  return keys
+    .split("+")
+    .map((part) => {
+      const token = part.trim().toLowerCase();
+      if (token === "command" || token === "meta" || token === "super" || token === "win") {
+        return "cmd";
+      }
+      if (token === "control") return "ctrl";
+      if (token === "alt") return "option";
+      if (token === "escape") return "esc";
+      return token;
+    })
+    .join("+");
+}
+
+function normalizeUrlInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+function isImportantAction(
+  toolName: string,
+  args: Record<string, unknown>,
+  description: string,
+): boolean {
+  if (args.important === true) {
+    return true;
+  }
+  const reason = typeof args.reason === "string" ? args.reason : "";
+  if (IMPORTANT_TASK_PATTERN.test(reason) || IMPORTANT_TASK_PATTERN.test(description)) {
+    return true;
+  }
+  if (toolName === "press_keys" && typeof args.keys === "string") {
+    const chord = normalizeChord(args.keys);
+    if (IMPORTANT_SHORTCUTS.has(chord)) {
+      return true;
+    }
+  }
+  if (toolName === "type_text" && typeof args.text === "string") {
+    if (IMPORTANT_TASK_PATTERN.test(args.text) && /\b(rm\s|del\s|unlink|drop\s)/i.test(args.text)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export type ToolOutcome = { result: string; images?: string[] };
 
@@ -49,7 +133,19 @@ const pointParams = {
 
 async function act(action: OverlayAction): Promise<ToolOutcome> {
   await performAction(action);
-  return { result: "done" };
+  await delay(450);
+  try {
+    const capture = await captureScreen();
+    const cursor = capture.cursor
+      ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
+      : "mouse position unknown";
+    return {
+      result: `action executed; post-action screenshot attached (${cursor}). Verify from this screenshot that the expected change occurred on screen before finishing, or retry if nothing changed.`,
+      images: [capture.imageBase64],
+    };
+  } catch {
+    return { result: "action executed" };
+  }
 }
 
 const tools: ToolDefinition[] = [
@@ -70,13 +166,14 @@ const tools: ToolDefinition[] = [
   },
   {
     name: "point_at",
-    description: "Move the on-screen assistant cursor to a grid position to show the user something.",
+    description:
+      "Move the visual assistant indicator to a grid position solely to show the user where something is (does NOT click or interact).",
     parameters: pointParams,
     controlsComputer: false,
     describe: () => "Point at something",
     run: async (args) => {
       useAssistantStore.getState().pointAt(pointSchema.parse(args));
-      return { result: "pointing" };
+      return { result: "pointing (visual only; call click if you need to click this position)" };
     },
   },
   {
@@ -92,25 +189,41 @@ const tools: ToolDefinition[] = [
   },
   {
     name: "click",
-    description: "Click the mouse at a grid position.",
+    description: "Move the real mouse cursor to a grid position and click.",
     parameters: {
       type: "object",
       properties: {
         ...pointParams.properties,
         button: { type: "string", enum: ["left", "right"] },
         double: { type: "boolean" },
+        reason: {
+          type: "string",
+          description: "Short label of what is being clicked (e.g. 'Delete button', 'Search input')",
+        },
+        important: {
+          type: "boolean",
+          description:
+            "Set true ONLY if this click deletes, removes, closes, quits, saves, or overwrites something important",
+        },
       },
       required: ["x", "y"],
     },
     controlsComputer: true,
     describe: (args) => {
-      const { x, y, double } = clickSchema.parse(args);
-      return `${double ? "Double-click" : "Click"} at (${Math.round(x)}, ${Math.round(y)})`;
+      const { x, y, double, reason } = clickSchema.parse(args);
+      const actionLabel = `${double ? "Double-click" : "Click"} at (${Math.round(x)}, ${Math.round(y)})`;
+      return reason ? `${actionLabel} — ${reason}` : actionLabel;
     },
     run: async (args) => {
       const parsed = clickSchema.parse(args);
       useAssistantStore.getState().pointAt({ x: parsed.x, y: parsed.y });
-      return act({ type: "click", ...parsed });
+      return act({
+        type: "click",
+        x: parsed.x,
+        y: parsed.y,
+        button: parsed.button,
+        double: parsed.double,
+      });
     },
   },
   {
@@ -123,18 +236,30 @@ const tools: ToolDefinition[] = [
         from_y: { type: "number", description: "Start vertical position (0-1000)" },
         to_x: { type: "number", description: "End horizontal position (0-1000)" },
         to_y: { type: "number", description: "End vertical position (0-1000)" },
+        reason: { type: "string", description: "Short description of the drag action" },
+        important: {
+          type: "boolean",
+          description: "Set true ONLY if dragging to trash/delete/remove or overwriting files",
+        },
       },
       required: ["from_x", "from_y", "to_x", "to_y"],
     },
     controlsComputer: true,
     describe: (args) => {
-      const { from_x, from_y, to_x, to_y } = dragSchema.parse(args);
-      return `Drag (${Math.round(from_x)}, ${Math.round(from_y)}) → (${Math.round(to_x)}, ${Math.round(to_y)})`;
+      const { from_x, from_y, to_x, to_y, reason } = dragSchema.parse(args);
+      const label = `Drag (${Math.round(from_x)}, ${Math.round(from_y)}) → (${Math.round(to_x)}, ${Math.round(to_y)})`;
+      return reason ? `${label} — ${reason}` : label;
     },
     run: async (args) => {
       const parsed = dragSchema.parse(args);
       useAssistantStore.getState().pointAt({ x: parsed.from_x, y: parsed.from_y });
-      const outcome = await act({ type: "drag", ...parsed });
+      const outcome = await act({
+        type: "drag",
+        from_x: parsed.from_x,
+        from_y: parsed.from_y,
+        to_x: parsed.to_x,
+        to_y: parsed.to_y,
+      });
       useAssistantStore.getState().pointAt({ x: parsed.to_x, y: parsed.to_y });
       return outcome;
     },
@@ -147,6 +272,11 @@ const tools: ToolDefinition[] = [
       properties: {
         text: { type: "string" },
         press_return: { type: "boolean", description: "Press Return after typing" },
+        reason: { type: "string", description: "Short description of what is being typed" },
+        important: {
+          type: "boolean",
+          description: "Set true ONLY if typing executes a destructive/saving/closing action",
+        },
       },
       required: ["text"],
     },
@@ -155,19 +285,40 @@ const tools: ToolDefinition[] = [
       const { text, press_return } = typeTextSchema.parse(args);
       return `Type "${text.slice(0, 80)}"${press_return ? " + Return" : ""}`;
     },
-    run: (args) => act({ type: "type_text", ...typeTextSchema.parse(args) }),
+    run: (args) => {
+      const parsed = typeTextSchema.parse(args);
+      return act({
+        type: "type_text",
+        text: parsed.text,
+        press_return: parsed.press_return,
+      });
+    },
   },
   {
     name: "press_keys",
     description: 'Press a shortcut such as "cmd+c", "enter" or "cmd+shift+4".',
     parameters: {
       type: "object",
-      properties: { keys: { type: "string" } },
+      properties: {
+        keys: { type: "string" },
+        reason: { type: "string", description: "Short description of what the shortcut does" },
+        important: {
+          type: "boolean",
+          description:
+            "Set true ONLY if this shortcut deletes, removes, closes, quits, or saves something",
+        },
+      },
       required: ["keys"],
     },
     controlsComputer: true,
-    describe: (args) => `Press ${z.object({ keys: z.string() }).parse(args).keys}`,
-    run: (args) => act({ type: "press", ...z.object({ keys: z.string().max(64) }).parse(args) }),
+    describe: (args) => {
+      const { keys, reason } = pressKeysSchema.parse(args);
+      return reason ? `Press ${keys} (${reason})` : `Press ${keys}`;
+    },
+    run: (args) => {
+      const parsed = pressKeysSchema.parse(args);
+      return act({ type: "press", keys: parsed.keys });
+    },
   },
   {
     name: "scroll",
@@ -212,7 +363,11 @@ const tools: ToolDefinition[] = [
     },
     controlsComputer: true,
     describe: (args) => `Open ${z.object({ url: z.string() }).parse(args).url}`,
-    run: (args) => act({ type: "open_url", ...z.object({ url: z.url() }).parse(args) }),
+    run: (args) => {
+      const rawUrl = z.object({ url: z.string().min(1) }).parse(args).url;
+      const normalized = z.url().parse(normalizeUrlInput(rawUrl));
+      return act({ type: "open_url", url: normalized });
+    },
   },
   {
     name: "open_app",
@@ -224,7 +379,8 @@ const tools: ToolDefinition[] = [
     },
     controlsComputer: true,
     describe: (args) => `Open app ${z.object({ name: z.string() }).parse(args).name}`,
-    run: (args) => act({ type: "open_app", ...z.object({ name: z.string().max(64) }).parse(args) }),
+    run: (args) =>
+      act({ type: "open_app", ...z.object({ name: z.string().min(1).max(64) }).parse(args) }),
   },
 ];
 
@@ -261,8 +417,12 @@ export async function runTool(
 
   try {
     if (tool.controlsComputer) {
-      const approved = await requestApproval(tool.describe(args));
-      if (!approved) return { result: "the user denied this action" };
+      const description = tool.describe(args);
+      if (isImportantAction(tool.name, args, description)) {
+        const approved = await requestApproval(description);
+        if (!approved) return { result: "the user denied this action" };
+      }
+      await setInteractive(false);
     }
     return await tool.run(args);
   } catch (error) {
