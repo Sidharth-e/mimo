@@ -1221,19 +1221,44 @@ Expected: PASS.
 
 - [ ] **Step 5: Wire the writers**
 
-In `src/features/assistant/tools.ts`, around the existing computer-controlling branch (`tools.ts:425`) so a failed tool is visible to the pet (Review Focus, spec §10.2):
+In `src/features/assistant/tools.ts`, `runTool` is the single funnel every tool call passes through, and it already has the `try`/`catch` whose `catch` returns the `{ result: "error: …" }` that spec §10.2 calls "otherwise invisible". The writers go in that structure — but the *shape* below matters, not just the three calls:
 
 ```ts
-// before the controlsComputer branch
-useAssistantStore.getState().setActivity("acting");
-// in the existing catch at ~line 428, before returning the error result
-useAssistantStore.getState().setActivity("error");
-// after the branch settles without error, control returns to the agent loop,
-// which is about to make another model request — so the honest resting state is
-// "thinking", not "idle". Idling here would pose the pet idle for the whole
-// round-trip, seconds long, while the assistant is visibly working.
-useAssistantStore.getState().setActivity("thinking");
+  try {
+    useAssistantStore.getState().setActivity("acting");
+    if (tool.controlsComputer) {
+      const description = tool.describe(args);
+      if (isImportantAction(tool.name, args, description)) {
+        const approved = await requestApproval(description);
+        if (!approved) {
+          useAssistantStore.getState().setActivity("thinking");
+          return { result: "the user denied this action" };
+        }
+      }
+      await setInteractive(false);
+    }
+
+    // `tool.run` is awaited into a named result rather than returned directly, so the
+    // resting state lands *after* the tool finishes. Setting it before the call would
+    // overwrite "acting" before the tool had executed, and the pet would never show
+    // `working` at all — spec §10.2 row 1.
+    const outcome = await tool.run(args);
+    useAssistantStore.getState().setActivity("thinking");
+    return outcome;
+  } catch (error) {
+    useAssistantStore.getState().setActivity("error");
+    const message = error instanceof Error ? error.message : String(error);
+    return { result: `error: ${message}` };
+  }
 ```
+
+Three details are load-bearing and each is easy to get wrong:
+
+- **`"acting"` goes at the top of the `try`**, before the `controlsComputer` branch and not inside it. Spec §10.2 row 1's condition is "a tool is executing", which includes read-only tools like `look_at_screen`; putting it inside the branch would make every read-only tool invisible to the pet.
+- **`tool.run` must be awaited into a named `outcome`** rather than returned directly. The resting state has to be set *after* the tool finishes, and the existing `return await tool.run(args)` gives no line after it.
+- **The denial path must restore `"thinking"` explicitly.** It returns without running anything, so leaving it alone strands the pet in `working` until the next tool runs — the run's terminal state lives in `agent.ts` and fires only at the end of the whole run.
+
+`"thinking"` rather than `"idle"` for the resting state is deliberate: control returns to the agent loop, which is about to make another model request, and that round-trip is seconds long — idling here would pose the pet idle for the whole of it while the assistant is visibly working. `agent.ts` owns the terminal state (below), so a tool on the final round still ends at `"idle"`.
 
 In `src/features/assistant/agent.ts`, `askAssistant` is the single funnel every run passes through, so it owns the terminal state. Set `"thinking"` once before the round loop, and derive the terminal value in the existing `finally` from a `failed` flag rather than assigning at each exit — the run returns the literal `"Stopped"` from five sites inside the loop (lines 61, 66, 87, 91, 107) and from the abort branch of its catch (106-108), and a per-site assignment would be seven copies of one fact:
 
