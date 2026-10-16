@@ -1,0 +1,39 @@
+import { useEffect } from "react";
+import { animationClassName, petStylesheet } from "./keyframes";
+import { IDLE_FALLBACK, animationAt, type PetManifest } from "./manifest";
+
+export function usePetStylesheet(pet: PetManifest, spritesheetUrl: string): void {
+  useEffect(() => {
+    const tag = document.createElement("style");
+    tag.dataset.pet = pet.id;
+    tag.textContent = petStylesheet(pet, spritesheetUrl);
+    document.head.append(tag);
+    return () => tag.remove();
+  }, [pet, spritesheetUrl]);
+}
+
+export function PetSprite({
+  pet, animation, flip, onAnimationEnd,
+}: {
+  pet: PetManifest;
+  animation: string;
+  flip: boolean;
+  onAnimationEnd?: () => void;
+}) {
+  // A pet that does not declare the chosen animation idles instead of rendering an
+  // empty background. `animationAt` is the boundary.
+  const resolved = animationAt(pet, animation) ? animation : IDLE_FALLBACK;
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`pet-sprite ${animationClassName(resolved)}`}
+      style={{ transform: flip ? "scaleX(-1)" : undefined }}
+      // Only finite animations fire this, so an `infinite` loop never reports itself
+      // finished. Finiteness is not the same as being an entrance, though: the
+      // hot-machine slump is finite too (§10.4) and is a steady state, so the caller
+      // — not this element — decides which names count.
+      onAnimationEnd={onAnimationEnd}
+    />
+  );
+}

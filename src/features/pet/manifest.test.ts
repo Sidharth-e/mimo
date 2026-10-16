@@ -18,6 +18,12 @@ const v2 = {
   },
 };
 
+const v1 = {
+  id: "v1-pet", displayName: "V1", spritesheet: "spritesheet.webp",
+  frameWidth: 192, frameHeight: 208, columns: 8,
+  animations: { idle: { row: 0, frames: 6, loopMs: 5500 } },
+};
+
 describe("parsePetManifest", () => {
   it("accepts a well-formed manifest", () => {
     expect(parsePetManifest(v2).animations.idle.frames).toBe(6);
@@ -73,6 +79,14 @@ describe("animationAt", () => {
   });
 });
 
+describe("the v1 boundary", () => {
+  it("a v1 pet has no gaze and resolves to its idle fallback", () => {
+    const pet = parsePetManifest(v1);
+    expect(animationAt(pet, "gaze")).toBeNull();
+    expect(animationAt(pet, IDLE_FALLBACK)).not.toBeNull();
+  });
+});
+
 describe("frameOffset", () => {
   it("walks a single-row animation along its row", () => {
     const pet = parsePetManifest(v2);
@@ -98,8 +112,10 @@ describe("bundled pet", () => {
   });
 
   it("the bundled manifest stays inside a v2 sheet's grid", () => {
-    // `rows: 11` is what the schema checks; this pins it against the real image,
-    // which the schema cannot see.
+    // The schema already checks each animation's last frame against `rows`, but only
+    // its *row*. This pins the wrap on both axes — that a multi-frame animation like
+    // `gaze` spills across rows and its last frame still lands inside the 11x8 grid,
+    // including the column bound the schema never reads.
     const pet = parsePetManifest(bundledPet);
     for (const animation of Object.values(pet.animations)) {
       const last = frameOffset(pet, animation, animation.frames - 1);

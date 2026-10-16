@@ -1,3 +1,4 @@
+import { Pet } from "../pet/Pet";
 import { AssistantBar } from "./AssistantBar";
 import { ConfirmAction } from "./ConfirmAction";
 import { PointerCursor } from "./PointerCursor";
@@ -10,6 +11,7 @@ export function Assistant() {
   return (
     <>
       <PointerCursor />
+      <Pet />
       <SpeechBubble />
       <AssistantBar />
       <ConfirmAction />

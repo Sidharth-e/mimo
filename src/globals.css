@@ -117,6 +117,13 @@
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;
+  }
+
+  *:not(.pet-sprite) {
     animation: none !important;
+  }
+
+  :root {
+    --pet-slowdown: 2;
   }
 }
