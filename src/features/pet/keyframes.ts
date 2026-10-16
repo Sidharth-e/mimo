@@ -20,7 +20,7 @@ function position(pet: PetManifest, animation: PetAnimation, index: number): str
 }
 
 export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string {
-  const frameWidth = pet.columns * pet.frameWidth;
+  const sheetWidth = pet.columns * pet.frameWidth;
   const rules: string[] = [
     `.pet-sprite {
   --pet-scale: ${PET_SCALE};
@@ -28,7 +28,7 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
   height: calc(${pet.frameHeight}px * var(--pet-scale));
   background-image: url("${spritesheetUrl}");
   background-repeat: no-repeat;
-  background-size: calc(${frameWidth}px * var(--pet-scale)) auto;
+  background-size: calc(${sheetWidth}px * var(--pet-scale)) auto;
 }`,
   ];
 

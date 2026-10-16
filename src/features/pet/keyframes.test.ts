@@ -44,8 +44,13 @@ describe("the spritesheet rule", () => {
 describe("one keyframes block per animation", () => {
   it("emits evenly spaced selectors, one per frame, excluding the last", () => {
     // 6 frames -> 0, 16.6667, 33.3333, 50, 66.6667, 83.3333
-    expect(css).toContain("0% {");
-    expect(css).toContain("83.3333% {");
+    // Anchored on the newline+indent: a bare `toContain("0% {")` is satisfied by the
+    // substring inside `50% {`, so it would not notice a generator that dropped the
+    // frame-0 keyframe entirely — and the UA would then synthesize 0% from the
+    // underlying value, posing greet (row 3) and gaze (row 9) as row 0 for the first
+    // 1/N of every loop.
+    expect(css).toContain("@keyframes pet-anim-idle {\n  0% { background-position: ");
+    expect(css).toContain("\n  83.3333% { background-position: ");
     expect(css).not.toContain("100% {");
   });
 
@@ -92,7 +97,11 @@ describe("externally driven animations", () => {
   });
 
   it("still pins the static frame, so the sprite is not blank", () => {
-    expect(clockless).toContain("background-position: calc(-192px * var(--pet-scale) * 0)");
+    // Both axes: the x term proves the static branch cannot be blank, the y term
+    // proves it honours the animation's own row (9) rather than falling back to 0.
+    expect(clockless).toContain(
+      "background-position: calc(-192px * var(--pet-scale) * 0) calc(-208px * var(--pet-scale) * 9)",
+    );
   });
 });
 
