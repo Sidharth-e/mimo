@@ -1,0 +1,1504 @@
+# Sprite Pet Overlay Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Replace mimo's static HUD panel with a sprite pet that idles, walks to wherever the user points, and carries the stats panel along with it.
+
+**Architecture:** The pet and the panel become two elements inside the existing fullscreen click-through `assistant` window; all motion is CSS transforms, so the native window never moves. Sprite frames are painted as a CSS background selected by `background-position`, with the `@keyframes` generated at load from a per-pet `pet.json` manifest — no row, frame count, or animation name is hardcoded anywhere. All timing, priority, and position logic lives in pure functions so it is testable without a DOM.
+
+**Tech Stack:** Tauri 2, React 19, TypeScript, zustand, TanStack Query, Tailwind v4, zod 4, Vitest (added by Task 1).
+
+**Spec:** `docs/superpowers/specs/2026-10-16-sprite-pet-overlay-design.md`
+
+**Scope:** Phases 1–3 of the spec (§11): foundation, locomotion, panel-rides. Phases 4–6 (mood, wander, gaze) are additive on top of this and are **not** in this plan — they get a follow-on plan once this lands. Nothing here forecloses them: the manifest already declares `gaze`, the state machine already returns a tone-driven result, and roaming is one more way to produce a target.
+
+## Global Constraints
+
+- **No animation dependency.** No framer-motion, Lottie, or sprite library. CSS only (spec §6; verified absent from `package.json`).
+- **CSP is `img-src 'self' data:`.** Pet art is bundled under `src/assets/` and imported. It is never fetched at runtime (spec §8.4).
+- **Atlas grid:** frame cells `192 × 208`, `8` columns. A sheet is 9 rows (v1) or 11 rows (v2, rows 9–10 hold 16 gaze frames). Geometry is **declared by the manifest**, never inferred (spec §8.2).
+- **Pet scale:** `0.75` → a `144 × 156` display box, in a single `--pet-scale` token (spec §8.3).
+- **Only the MIT in-repo default sheet may ship.** Pets from `openpets.dev/pets/…` are local experimentation only and must never be committed (spec §14).
+- **`prefers-reduced-motion`:** the pet is a scoped exception to the global kill rule; roaming is disabled for those users (spec §10.5).
+- **`ignore_cursor_events` keeps exactly one owner** — `useAssistant.ts`'s `setInteractive(open || hasPending)`. The pet adds no second writer in phases 1–3 (spec §9).
+- **Primary monitor only.** `fit_to_primary_monitor` sizes the assistant window to one display (spec §8.1).
+- **Tone thresholds are shared, not duplicated:** `WARN_PERCENT = 70`, `HOT_PERCENT = 90`, `WARN_CELSIUS = 80`, `HOT_CELSIUS = 92`. The pet and the panel must call the same aggregate function (spec §10.1).
+- **Grid coordinates** are `0–1000` per axis and render as `x/10` percent. Clamp anything arriving from Rust.
+- **Commits:** one per task, at the end, as shown in each task's final step.
+
+## Review Focus
+
+Five input classes the spec implies but no task's tests would otherwise cover. Each line names the behavior a reasonable person expects; the test that pins it is in the task named.
+
+1. **A manifest that disagrees with the actual art** — hand-authored pet sheets are the whole point of goal 6, so a `pet.json` naming a row the sheet does not have, or `frames: 0`, is a normal event, not a corrupt state. The app must fail loudly on a malformed manifest and degrade to `idle` on a missing animation, never emit a stylesheet that leaves a blank or crashing sprite. *(Task 1, Task 2)*
+2. **`temperature: null`** on a machine with no readable sensor. It must drop out of the tone aggregate rather than count as `0` — otherwise every such machine reads as permanently calm and the pet never reacts. *(Task 4)*
+3. **The cursor poll returning `null`** while in `following` mode (no display server, or an invoke error). The pet must hold its last position or fall back home; it must not disappear or compute a `NaN` into a CSS custom property. *(Task 5)*
+4. **An out-of-range `GridPoint` from Rust** (`x > 1000`, or negative). Position must clamp to the stage so the pet cannot be flung off-screen by a bad coordinate. *(Task 5)*
+5. **A pet whose sheet has no `gaze` row** — the v1 sheet already in the working tree. Nothing in phases 1–3 may assume gaze exists, and the pet must load, idle, and walk correctly without it. *(Task 8)*
+
+---
+
+### Task 1: Test harness + pet manifest schema and loader
+
+mimo has no test runner; the manifest loader is the first thing worth testing, so the harness is folded in here (Vitest, node environment — every unit under test in this plan is a pure function).
+
+**Files:**
+- Modify: `package.json` (add `vitest` devDependency, add a `test` script)
+- Create: `vitest.config.ts`
+- Create: `src/features/pet/manifest.ts`
+- Test: `src/features/pet/manifest.test.ts`
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces:
+  - `type PetAnimation = { row: number; frames: number; loopMs: number; iterations?: number }`
+  - `type PetManifest = { id: string; displayName: string; spritesheet: string; frameWidth: number; frameHeight: number; columns: number; animations: Record<string, PetAnimation> }`
+  - `parsePetManifest(json: unknown): PetManifest` — throws `ZodError` on a malformed manifest
+  - `animationAt(pet: PetManifest, name: string): PetAnimation | null` — `null` when absent, so callers fall back
+  - `frameOffset(pet: PetManifest, animation: PetAnimation, index: number): { row: number; column: number }` — row-major, wrapping into the row below
+  - `IDLE_FALLBACK = "idle"`
+
+- [ ] **Step 1: Add Vitest**
+
+```bash
+npm install -D vitest
+```
+
+Add to `package.json` scripts: `"test": "vitest run"`.
+
+Create `vitest.config.ts` (node environment is correct — no DOM is used by any unit in this plan):
+
+```ts
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  test: { environment: "node", include: ["src/**/*.test.ts"] },
+});
+```
+
+- [ ] **Step 2: Write the failing test**
+
+Create `src/features/pet/manifest.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { animationAt, frameOffset, parsePetManifest } from "./manifest";
+
+const v2 = {
+  id: "mimo-pet",
+  displayName: "Mimo",
+  spritesheet: "spritesheet.webp",
+  frameWidth: 192,
+  frameHeight: 208,
+  columns: 8,
+  animations: {
+    idle: { row: 0, frames: 6, loopMs: 5500 },
+    greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
+    gaze: { row: 9, frames: 16, loopMs: 0 },
+  },
+};
+
+describe("parsePetManifest", () => {
+  it("accepts a well-formed manifest", () => {
+    expect(parsePetManifest(v2).animations.idle.frames).toBe(6);
+  });
+
+  it("rejects frames: 0", () => {
+    const bad = { ...v2, animations: { idle: { row: 0, frames: 0, loopMs: 100 } } };
+    expect(() => parsePetManifest(bad)).toThrow();
+  });
+
+  it("rejects a missing columns field", () => {
+    const { columns, ...bad } = v2;
+    expect(() => parsePetManifest(bad)).toThrow();
+  });
+
+  it("rejects a non-integer row", () => {
+    const bad = { ...v2, animations: { idle: { row: 1.5, frames: 6, loopMs: 100 } } };
+    expect(() => parsePetManifest(bad)).toThrow();
+  });
+});
+
+describe("animationAt", () => {
+  it("returns the animation when declared", () => {
+    expect(animationAt(parsePetManifest(v2), "idle")?.row).toBe(0);
+  });
+
+  it("returns null for an undeclared animation, so the caller can fall back", () => {
+    expect(animationAt(parsePetManifest(v2), "slump")).toBeNull();
+  });
+});
+
+describe("frameOffset", () => {
+  it("walks a single-row animation along its row", () => {
+    const pet = parsePetManifest(v2);
+    expect(frameOffset(pet, pet.animations.idle, 2)).toEqual({ row: 0, column: 2 });
+  });
+
+  it("wraps a 16-frame strip starting at row 9 into row 10", () => {
+    const pet = parsePetManifest(v2);
+    expect(frameOffset(pet, pet.animations.gaze, 7)).toEqual({ row: 9, column: 7 });
+    expect(frameOffset(pet, pet.animations.gaze, 8)).toEqual({ row: 10, column: 0 });
+    expect(frameOffset(pet, pet.animations.gaze, 15)).toEqual({ row: 10, column: 7 });
+  });
+
+  it("starts at the animation's own row and column 0", () => {
+    const pet = parsePetManifest(v2);
+    expect(frameOffset(pet, pet.animations.greet, 0)).toEqual({ row: 3, column: 0 });
+  });
+});
+```
+
+- [ ] **Step 3: Run the test to verify it fails**
+
+Run: `npm test`
+Expected: FAIL — `Cannot find module './manifest'`.
+
+- [ ] **Step 4: Implement `src/features/pet/manifest.ts`**
+
+Use zod 4, matching the existing parse-at-the-boundary pattern in `src/lib/schemas.ts`. The wrap is a single arithmetic step: treat the row start as a linear index into a grid `columns` wide.
+
+```ts
+import { z } from "zod";
+
+export const petAnimationSchema = z.object({
+  row: z.number().int().min(0),
+  frames: z.number().int().min(1),
+  loopMs: z.number().int().min(1),
+  iterations: z.number().int().min(1).optional(),
+});
+export type PetAnimation = z.infer<typeof petAnimationSchema>;
+
+export const petManifestSchema = z.object({
+  id: z.string().min(1),
+  displayName: z.string().min(1),
+  spritesheet: z.string().min(1),
+  frameWidth: z.number().int().min(1),
+  frameHeight: z.number().int().min(1),
+  columns: z.number().int().min(1),
+  animations: z.record(z.string(), petAnimationSchema),
+});
+export type PetManifest = z.infer<typeof petManifestSchema>;
+
+/** Animated when a requested animation is not declared by this pet. */
+export const IDLE_FALLBACK = "idle";
+
+export function parsePetManifest(json: unknown): PetManifest {
+  return petManifestSchema.parse(json);
+}
+
+export function animationAt(pet: PetManifest, name: string): PetAnimation | null {
+  return pet.animations[name] ?? null;
+}
+
+export function frameOffset(
+  pet: PetManifest,
+  animation: PetAnimation,
+  index: number,
+): { row: number; column: number } {
+  const linear = animation.row * pet.columns + index;
+  return { row: Math.floor(linear / pet.columns), column: linear % pet.columns };
+}
+```
+
+- [ ] **Step 5: Run the test to verify it passes**
+
+Run: `npm test`
+Expected: PASS, 10 tests.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add package.json package-lock.json vitest.config.ts src/features/pet/manifest.ts src/features/pet/manifest.test.ts
+git commit -m "feat: add vitest and the pet manifest schema"
+```
+
+---
+
+### Task 2: Stylesheet generator
+
+Turns a manifest into CSS. This is the only place that knows what a sprite sheet looks like, and it is a pure function, so the whole rendering contract is testable as a string.
+
+**Files:**
+- Create: `src/features/pet/keyframes.ts`
+- Test: `src/features/pet/keyframes.test.ts`
+
+**Interfaces:**
+- Consumes: `PetManifest`, `PetAnimation`, `frameOffset` from Task 1.
+- Produces:
+  - `PET_SCALE = 0.75`
+  - `petStylesheet(pet: PetManifest, spritesheetUrl: string): string` — a complete CSS block: a `.pet-sprite` rule, one class per animation, and one `@keyframes` per animation
+  - `ANIMATION_CLASS_PREFIX = "pet-anim-"`
+  - `animationClassName(name: string): string` — `"idle"` → `"pet-anim-idle"`
+
+**The two things the implementer cannot derive** (spec §8.3), stated here so they are not guessed:
+
+- **Scaling needs no sheet height.** `background-size: calc(<columns × frameWidth>px * var(--pet-scale)) auto` — `auto` derives the height from the image's own aspect ratio, so the manifest never has to declare how many rows the sheet has. Positions use the same factor: `calc(-<frameWidth>px * var(--pet-scale) * <column>)`.
+- **Stepping needs `step-end`, not `steps(N)`.** Emit `frames` keyframe selectors at `i/frames × 100%` for `i = 0 … frames-1`, and give the animation `animation-timing-function: step-end`. Each interval then holds the frame that opened it, and the final keyframe's value fills forward to `100%` — which is the closing hold the last frame needs. `steps(N)` on evenly spaced keyframes would hold each frame for the *next* interval instead and drop the last frame entirely.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `src/features/pet/keyframes.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { PET_SCALE, animationClassName, petStylesheet } from "./keyframes";
+import { parsePetManifest } from "./manifest";
+
+const pet = parsePetManifest({
+  id: "mimo-pet",
+  displayName: "Mimo",
+  spritesheet: "spritesheet.webp",
+  frameWidth: 192,
+  frameHeight: 208,
+  columns: 8,
+  animations: {
+    idle: { row: 0, frames: 6, loopMs: 5500 },
+    greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
+    gaze: { row: 9, frames: 16, loopMs: 1000 },
+  },
+});
+
+const css = petStylesheet(pet, "/assets/pets/mimo/spritesheet.webp");
+
+describe("the spritesheet rule", () => {
+  it("sizes the sprite to one scaled frame", () => {
+    expect(css).toContain("width: calc(192px * var(--pet-scale))");
+    expect(css).toContain("height: calc(208px * var(--pet-scale))");
+  });
+
+  it("scales the background by the sheet width and lets auto derive the height", () => {
+    expect(css).toContain("background-size: calc(1536px * var(--pet-scale)) auto");
+  });
+
+  it("references the bundled sheet url", () => {
+    expect(css).toContain('url("/assets/pets/mimo/spritesheet.webp")');
+  });
+
+  it("ships a 0.75 default scale token", () => {
+    expect(PET_SCALE).toBe(0.75);
+  });
+
+  it("defines the scale token inside the rule, so it cannot collapse to zero width", () => {
+    expect(css).toContain("--pet-scale: 0.75");
+  });
+});
+
+describe("one keyframes block per animation", () => {
+  it("emits evenly spaced selectors, one per frame, excluding the last", () => {
+    // 6 frames -> 0, 16.6667, 33.3333, 50, 66.6667, 83.3333
+    expect(css).toContain("0% {");
+    expect(css).toContain("83.3333% {");
+    expect(css).not.toContain("100% {");
+  });
+
+  it("steps the position along the animation's row", () => {
+    expect(css).toContain(
+      "background-position: calc(-192px * var(--pet-scale) * 2) calc(-208px * var(--pet-scale) * 0)",
+    );
+  });
+
+  it("wraps the 16-frame gaze strip from row 9 into row 10", () => {
+    expect(css).toContain(
+      "background-position: calc(-192px * var(--pet-scale) * 0) calc(-208px * var(--pet-scale) * 10)",
+    );
+  });
+
+  it("uses step-end so each interval holds the frame that opened it", () => {
+    expect(css).toContain("step-end");
+    expect(css).not.toContain("steps(");
+  });
+});
+
+describe("iteration counts", () => {
+  it("loops forever when iterations is absent", () => {
+    expect(css).toContain(
+      "animation: pet-anim-idle calc(5500ms * var(--pet-slowdown, 1)) step-end infinite",
+    );
+  });
+
+  it("honours a declared iteration count", () => {
+    expect(css).toContain(
+      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2",
+    );
+  });
+});
+
+describe("animationClassName", () => {
+  it("prefixes the manifest name", () => {
+    expect(animationClassName("runLeft")).toBe("pet-anim-runLeft");
+  });
+});
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `npm test src/features/pet/keyframes.test.ts`
+Expected: FAIL — `Cannot find module './keyframes'`.
+
+- [ ] **Step 3: Implement `src/features/pet/keyframes.ts`**
+
+`--pet-scale` is the single scale token from the Global Constraints; `--pet-slowdown` is the reduced-motion multiplier that globals.css raises to `2` (Task 6), defaulting to `1`.
+
+```ts
+import { frameOffset, type PetAnimation, type PetManifest } from "./manifest";
+
+export const PET_SCALE = 0.75;
+export const ANIMATION_CLASS_PREFIX = "pet-anim-";
+
+export function animationClassName(name: string): string {
+  return `${ANIMATION_CLASS_PREFIX}${name}`;
+}
+
+/** Percent selector for keyframe `index` of a `frames`-long loop, e.g. 1 of 6 -> "16.6667%". */
+function selector(index: number, frames: number): string {
+  return `${Number(((index / frames) * 100).toFixed(4))}%`;
+}
+
+function position(pet: PetManifest, animation: PetAnimation, index: number): string {
+  const { row, column } = frameOffset(pet, animation, index);
+  const x = `calc(-${pet.frameWidth}px * var(--pet-scale) * ${column})`;
+  const y = `calc(-${pet.frameHeight}px * var(--pet-scale) * ${row})`;
+  return `${x} ${y}`;
+}
+
+export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string {
+  const frameWidth = pet.columns * pet.frameWidth;
+  const rules: string[] = [
+    `.pet-sprite {
+  --pet-scale: ${PET_SCALE};
+  width: calc(${pet.frameWidth}px * var(--pet-scale));
+  height: calc(${pet.frameHeight}px * var(--pet-scale));
+  background-image: url("${spritesheetUrl}");
+  background-repeat: no-repeat;
+  background-size: calc(${frameWidth}px * var(--pet-scale)) auto;
+}`,
+  ];
+
+  for (const [name, animation] of Object.entries(pet.animations)) {
+    const steps = Array.from(
+      { length: animation.frames },
+      (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
+    ).join("\n");
+
+    rules.push(`.${animationClassName(name)} {
+  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"};
+}
+
+@keyframes ${animationClassName(name)} {
+${steps}
+}`);
+  }
+
+  return rules.join("\n\n");
+}
+```
+
+Two things to notice in that block:
+
+- **The scale token is defined by the rule that uses it** (`--pet-scale: ${PET_SCALE}` on `.pet-sprite`). Every `calc()` in the stylesheet is a multiple of `var(--pet-scale)`, so if nothing defined it the sprite would compute to zero width and render as nothing. Keeping the definition here makes the generated stylesheet self-contained and means the token cannot drift from `PET_SCALE`. A caller may still override it (`--pet-scale: 1` on the rig) for a bigger pet.
+- **The `animation` shorthand names its own keyframes block** (`pet-anim-idle`), so one name drives the class, the animation, and the `@keyframes` — they cannot drift apart.
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `npm test src/features/pet/keyframes.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/pet/keyframes.ts src/features/pet/keyframes.test.ts
+git commit -m "feat: generate pet sprite stylesheet from the manifest"
+```
+
+---
+
+### Task 3: Bundle the pet art
+
+The MIT sheet is the only asset that is both permissively licensed and gaze-capable (spec §14). It is bundled, not fetched, because the CSP forbids runtime fetch.
+
+**Files:**
+- Create: `src/assets/pets/mimo/spritesheet.webp`
+- Create: `src/assets/pets/mimo/pet.json`
+- Create: `src/assets/pets/mimo/LICENSE-openpets.txt`
+- Create: `src/assets/pets/mimo/README.md`
+
+**Interfaces:**
+- Consumes: `PetManifest` shape from Task 1.
+- Produces: a bundled pet asset other tasks import. Task 6 imports it as
+  `import petJson from "../../assets/pets/mimo/pet.json"` and
+  `import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp"`.
+
+**Untrusted-input note:** the downloaded file is data. Fetch it into an empty scratch directory, not into a directory containing scripts, and read only its dimensions — do not extract or execute anything from it.
+
+- [ ] **Step 1: Fetch the sheet into a scratch directory**
+
+```bash
+mkdir -p /tmp/mimo-pet-art && cd /tmp/mimo-pet-art
+curl -fsSL -o spritesheet.webp \
+  https://raw.githubusercontent.com/OpenPetsHQ/openpets/main/apps/desktop/assets/default-pet-spritesheet.webp
+curl -fsSL -o LICENSE-openpets.txt \
+  https://raw.githubusercontent.com/OpenPetsHQ/openpets/main/LICENSE
+```
+
+- [ ] **Step 2: Verify the geometry before trusting it**
+
+```bash
+sips -g pixelWidth -g pixelHeight /tmp/mimo-pet-art/spritesheet.webp
+```
+
+Expected: `pixelWidth: 1536`, `pixelHeight: 2288` — i.e. 8 columns × 192 and 11 rows × 208, the v2 grid.
+
+**If the height is 1872 instead, stop**: that is the v1 sheet, and it cannot gaze. The rest of this plan still works with it (see Review Focus 5), but say so rather than silently shipping an 11-row manifest against a 9-row image.
+
+- [ ] **Step 3: Copy the art in and write the manifest**
+
+```bash
+mkdir -p src/assets/pets/mimo
+cp /tmp/mimo-pet-art/spritesheet.webp src/assets/pets/mimo/spritesheet.webp
+cp /tmp/mimo-pet-art/LICENSE-openpets.txt src/assets/pets/mimo/LICENSE-openpets.txt
+```
+
+Create `src/assets/pets/mimo/pet.json` (values from spec §8.2):
+
+```json
+{
+  "id": "mimo-pet",
+  "displayName": "Mimo",
+  "spritesheet": "spritesheet.webp",
+  "frameWidth": 192,
+  "frameHeight": 208,
+  "columns": 8,
+  "animations": {
+    "idle": { "row": 0, "frames": 6, "loopMs": 5500 },
+    "runRight": { "row": 1, "frames": 8, "loopMs": 1060 },
+    "runLeft": { "row": 2, "frames": 8, "loopMs": 1060 },
+    "greet": { "row": 3, "frames": 4, "loopMs": 700, "iterations": 2 },
+    "alert": { "row": 4, "frames": 5, "loopMs": 840, "iterations": 2 },
+    "slump": { "row": 5, "frames": 8, "loopMs": 1220, "iterations": 2 },
+    "waiting": { "row": 6, "frames": 6, "loopMs": 1100 },
+    "working": { "row": 7, "frames": 6, "loopMs": 820 },
+    "thinking": { "row": 8, "frames": 6, "loopMs": 1030 },
+    "gaze": { "row": 9, "frames": 16, "loopMs": 1000 }
+  }
+}
+```
+
+Create `src/assets/pets/mimo/README.md` recording provenance: the sheet is
+`default-pet-spritesheet.webp` from `OpenPetsHQ/openpets`, MIT, used as
+prototype art only and to be replaced by original art. Note that
+`music-player-buddy/` in the repo root is a catalog pet from `openpets.dev` and
+**must not ship**.
+
+- [ ] **Step 4: Verify the manifest parses and matches the art**
+
+Run: `npm test`
+Expected: PASS — the existing suite is unaffected.
+
+Then add one test to `src/features/pet/manifest.test.ts` that pins the real
+asset, so a hand-edited `pet.json` cannot silently drift out of the sheet's
+bounds (Review Focus 1):
+
+```ts
+import bundledPet from "../../assets/pets/mimo/pet.json";
+
+it("the bundled manifest stays inside a v2 sheet's grid", () => {
+  const pet = parsePetManifest(bundledPet);
+  for (const animation of Object.values(pet.animations)) {
+    const last = frameOffset(pet, animation, animation.frames - 1);
+    expect(last.row).toBeLessThan(11);
+    expect(last.column).toBeLessThan(8);
+  }
+});
+```
+
+Run: `npm test`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/assets/pets/mimo
+git add src/features/pet/manifest.test.ts
+git commit -m "feat: bundle the MIT default pet sheet and manifest"
+```
+
+---
+
+### Task 4: The tone aggregate
+
+The pet and the panel must not compute tone separately (spec §10.1). This extracts the aggregate that `Hud.tsx` currently computes inline, so both call one function.
+
+**Files:**
+- Modify: `src/features/hud/tone.ts`
+- Test: `src/features/hud/tone.test.ts` (create)
+
+**Interfaces:**
+- Consumes: `SystemStats` from `src/lib/schemas.ts`.
+- Produces: `aggregateTone(stats: SystemStats | undefined): Tone` — `"ok"` when stats are absent; otherwise the worst of the three axes, skipping temperature when it is `null`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `src/features/hud/tone.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { aggregateTone } from "./tone";
+
+const base = { cpuUsage: 10, memoryUsed: 1, memoryTotal: 100, temperature: null };
+
+describe("aggregateTone", () => {
+  it("reads ok when nothing is loaded", () => {
+    expect(aggregateTone(base)).toBe("ok");
+  });
+
+  it("reports the worst axis, not the first", () => {
+    expect(aggregateTone({ ...base, cpuUsage: 75, memoryUsed: 95 })).toBe("hot");
+  });
+
+  it("drops a null temperature out of the aggregate rather than reading it as 0", () => {
+    expect(aggregateTone({ ...base, temperature: null, cpuUsage: 75 })).toBe("warn");
+  });
+
+  it("counts a hot temperature that the other axes do not show", () => {
+    expect(aggregateTone({ ...base, temperature: 93 })).toBe("hot");
+  });
+
+  it("treats absent stats as ok", () => {
+    expect(aggregateTone(undefined)).toBe("ok");
+  });
+});
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `npm test src/features/hud/tone.test.ts`
+Expected: FAIL — `aggregateTone is not a function`.
+
+- [ ] **Step 3: Implement `aggregateTone` in `src/features/hud/tone.ts`**
+
+Append to the existing file, reusing its `toneFor` and thresholds:
+
+```ts
+const TONE_RANK: Record<Tone, number> = { ok: 0, warn: 1, hot: 2 };
+
+export function aggregateTone(stats: SystemStats | undefined): Tone {
+  if (!stats) return "ok";
+
+  const memoryPercent =
+    stats.memoryTotal > 0 ? (stats.memoryUsed / stats.memoryTotal) * 100 : 0;
+
+  const tones: Tone[] = [
+    toneFor(stats.cpuUsage, WARN_PERCENT, HOT_PERCENT),
+    toneFor(memoryPercent, WARN_PERCENT, HOT_PERCENT),
+  ];
+  if (stats.temperature !== null) {
+    tones.push(toneFor(stats.temperature, WARN_CELSIUS, HOT_CELSIUS));
+  }
+
+  return tones.reduce((worst, tone) => (TONE_RANK[tone] > TONE_RANK[worst] ? tone : worst), "ok");
+}
+```
+
+Add the `SystemStats` import to the file's imports.
+
+`Hud.tsx` needs no change here — it already computes each axis independently, and those per-gauge tones legitimately differ. It reads the shared function in Task 10, when it is reparented.
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `npm test`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/hud/tone.ts src/features/hud/tone.test.ts
+git commit -m "feat: share one tone aggregate between panel and pet"
+```
+
+---
+
+### Task 5: Locomotion resolution
+
+Where the pet should be and which way it faces, as a pure function over the existing `cursorMode`. This is `PointerCursor`'s target logic, extracted and hardened — including the clamp that Review Focus 4 asks for.
+
+**Files:**
+- Create: `src/features/pet/locomotion.ts`
+- Test: `src/features/pet/locomotion.test.ts`
+
+**Interfaces:**
+- Consumes: `GridPoint` from `src/lib/schemas.ts`; `HOME_POINT` and `CursorMode` from `src/features/assistant/store.ts`.
+- Produces:
+  - `TRAVEL_EPSILON = 4` (grid units; below this the pet is considered arrived)
+  - `clampPoint(point: GridPoint): GridPoint`
+  - `type Locomotion = { target: GridPoint; travelling: boolean; facesLeft: boolean }`
+  - `resolveLocomotion(args: { mode: CursorMode; pointer: GridPoint | null; liveCursor: GridPoint | null; previous: GridPoint | null; home?: GridPoint }): Locomotion`
+
+Resolution order is exactly `PointerCursor`'s today: `pinned` prefers `pointer`, `following` prefers `liveCursor`, `docked` is always home, and **each falls back to home when its source is `null`** (Review Focus 3).
+
+- [ ] **Step 1: Write the failing test**
+
+Create `src/features/pet/locomotion.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { HOME_POINT } from "../assistant/store";
+import { clampPoint, resolveLocomotion } from "./locomotion";
+
+const at = (x: number, y: number) => ({ x, y });
+
+describe("resolveLocomotion", () => {
+  it("sends a docked pet home regardless of the pointer", () => {
+    const result = resolveLocomotion({
+      mode: "docked", pointer: at(100, 100), liveCursor: at(200, 200), previous: null,
+    });
+    expect(result.target).toEqual(HOME_POINT);
+    expect(result.travelling).toBe(false);
+  });
+
+  it("follows the live cursor when following", () => {
+    const result = resolveLocomotion({
+      mode: "following", pointer: null, liveCursor: at(300, 400), previous: null,
+    });
+    expect(result.target).toEqual(at(300, 400));
+  });
+
+  it("holds home when the cursor poll returns null", () => {
+    const result = resolveLocomotion({
+      mode: "following", pointer: null, liveCursor: null, previous: at(300, 400),
+    });
+    expect(result.target).toEqual(HOME_POINT);
+  });
+
+  it("falls back home when pinned with no pointer", () => {
+    const result = resolveLocomotion({
+      mode: "pinned", pointer: null, liveCursor: null, previous: null,
+    });
+    expect(result.target).toEqual(HOME_POINT);
+  });
+
+  it("calls a long horizontal move travel and reads its direction", () => {
+    const result = resolveLocomotion({
+      mode: "following", pointer: null, liveCursor: at(200, 500), previous: at(100, 500),
+    });
+    expect(result.travelling).toBe(true);
+    expect(result.facesLeft).toBe(false);
+  });
+
+  it("faces left when the target is to the left", () => {
+    const result = resolveLocomotion({
+      mode: "following", pointer: null, liveCursor: at(100, 500), previous: at(200, 500),
+    });
+    expect(result.facesLeft).toBe(true);
+  });
+
+  it("is not travelling below the epsilon", () => {
+    const result = resolveLocomotion({
+      mode: "following", pointer: null, liveCursor: at(103, 500), previous: at(100, 500),
+    });
+    expect(result.travelling).toBe(false);
+  });
+});
+
+describe("clampPoint", () => {
+  it("clamps an out-of-range coordinate into the stage", () => {
+    expect(clampPoint(at(-40, 1400))).toEqual(at(0, 1000));
+  });
+
+  it("leaves an in-range point untouched", () => {
+    expect(clampPoint(at(500, 950))).toEqual(at(500, 950));
+  });
+
+  it("survives a non-finite coordinate", () => {
+    expect(clampPoint(at(Number.NaN, 500))).toEqual(at(0, 500));
+  });
+});
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `npm test src/features/pet/locomotion.test.ts`
+Expected: FAIL — `Cannot find module './locomotion'`.
+
+- [ ] **Step 3: Implement `src/features/pet/locomotion.ts`**
+
+```ts
+import { HOME_POINT, type CursorMode } from "../assistant/store";
+import type { GridPoint } from "../../lib/schemas";
+
+export const TRAVEL_EPSILON = 4;
+export const GRID_MAX = 1000;
+
+export type Locomotion = {
+  target: GridPoint;
+  travelling: boolean;
+  facesLeft: boolean;
+};
+
+function clampAxis(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(GRID_MAX, Math.max(0, value));
+}
+
+export function clampPoint(point: GridPoint): GridPoint {
+  return { x: clampAxis(point.x), y: clampAxis(point.y) };
+}
+
+export function resolveLocomotion(args: {
+  mode: CursorMode;
+  pointer: GridPoint | null;
+  liveCursor: GridPoint | null;
+  previous: GridPoint | null;
+  home?: GridPoint;
+}): Locomotion {
+  const home = args.home ?? HOME_POINT;
+
+  const raw =
+    args.mode === "pinned" && args.pointer
+      ? args.pointer
+      : args.mode === "following" && args.liveCursor
+        ? args.liveCursor
+        : home;
+
+  const target = clampPoint(raw);
+  const previous = args.previous ? clampPoint(args.previous) : null;
+
+  return {
+    target,
+    travelling: previous !== null && Math.abs(target.x - previous.x) > TRAVEL_EPSILON,
+    facesLeft: previous !== null && target.x < previous.x,
+  };
+}
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `npm test`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/pet/locomotion.ts src/features/pet/locomotion.test.ts
+git commit -m "feat: resolve pet locomotion from cursor mode as a pure function"
+```
+
+---
+
+### Task 6: The pet state machine
+
+The priority ladder from spec §10.2 as a pure function, with edge-triggered one-shots (§10.3).
+
+**Files:**
+- Create: `src/features/pet/state.ts`
+- Test: `src/features/pet/state.test.ts`
+
+**Interfaces:**
+- Consumes: `Tone` from `src/features/hud/tone.ts`.
+- Produces:
+  - `type PetActivity = "idle" | "thinking" | "acting" | "error"`
+  - `type PetInput = { activity: PetActivity; hasPending: boolean; talking: boolean; tone: Tone; previousTone: Tone | null; travelling: boolean; suppress?: string | null }`
+  - `type PetChoice = { name: string; oneShot: boolean }`
+  - `resolvePetAnimation(input: PetInput): PetChoice`
+
+`"run"` is returned for a travelling pet; the caller maps it to `runLeft`/`runRight` using `facesLeft` from Task 5, because direction is locomotion's business, not the ladder's.
+
+**Why `suppress` exists** (spec §10.3 — do not drop it): a one-shot is a CSS animation with a finite `iteration-count`, so when it finishes the element holds the *last keyframe* and stops. Nothing about `talking` or a warn edge clears on its own — `talking` stays true for `TALK_TEST_DURATION_MS` (3000ms) while `greet` only runs 1400ms — so without `suppress` the pet would freeze mid-reaction and hold that pose for the rest of the trigger. `suppress` is the name of a one-shot that has already played; the ladder skips it and falls through to the rung below. The caller owns the name because only it sees `animationend`.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `src/features/pet/state.test.ts`:
+
+```ts
+import { describe, expect, it } from "vitest";
+import { resolvePetAnimation, type PetInput } from "./state";
+
+const calm: PetInput = {
+  activity: "idle", hasPending: false, talking: false,
+  tone: "ok", previousTone: "ok", travelling: false,
+};
+
+describe("the priority ladder", () => {
+  it("idles when nothing is happening", () => {
+    expect(resolvePetAnimation(calm).name).toBe("idle");
+  });
+
+  it("puts a running tool above everything else", () => {
+    const input = { ...calm, activity: "acting" as const, talking: true, tone: "hot" as const };
+    expect(resolvePetAnimation(input).name).toBe("working");
+  });
+
+  it("puts thinking above a pending confirmation", () => {
+    const input = { ...calm, activity: "thinking" as const, hasPending: true };
+    expect(resolvePetAnimation(input).name).toBe("thinking");
+  });
+
+  it("waits while a confirmation is showing", () => {
+    expect(resolvePetAnimation({ ...calm, hasPending: true }).name).toBe("waiting");
+  });
+
+  it("greets when an answer lands", () => {
+    expect(resolvePetAnimation({ ...calm, talking: true }).name).toBe("greet");
+  });
+
+  it("shows greet as a one-shot and waiting as a loop", () => {
+    expect(resolvePetAnimation({ ...calm, talking: true }).oneShot).toBe(true);
+    expect(resolvePetAnimation({ ...calm, hasPending: true }).oneShot).toBe(false);
+  });
+
+  it("slumps on an error", () => {
+    expect(resolvePetAnimation({ ...calm, activity: "error" }).name).toBe("slump");
+  });
+
+  it("slumps when the machine is hot", () => {
+    expect(resolvePetAnimation({ ...calm, tone: "hot", previousTone: "hot" }).name).toBe("slump");
+  });
+
+  it("alerts on the rising warn edge only", () => {
+    expect(resolvePetAnimation({ ...calm, tone: "warn", previousTone: "ok" })).toEqual({
+      name: "alert", oneShot: true,
+    });
+    expect(resolvePetAnimation({ ...calm, tone: "warn", previousTone: "warn" }).name).toBe("idle");
+  });
+
+  it("does not alert again on the way down from hot", () => {
+    expect(resolvePetAnimation({ ...calm, tone: "warn", previousTone: "hot" }).name).toBe("idle");
+  });
+
+  it("runs while travelling", () => {
+    expect(resolvePetAnimation({ ...calm, travelling: true }).name).toBe("run");
+  });
+
+  it("lets a hot machine outrank travelling, so it stops to slump", () => {
+    expect(resolvePetAnimation({ ...calm, travelling: true, tone: "hot" }).name).toBe("slump");
+  });
+
+  it("lets talking outrank travelling", () => {
+    expect(resolvePetAnimation({ ...calm, travelling: true, talking: true }).name).toBe("greet");
+  });
+});
+
+describe("one-shots fall through once they have played", () => {
+  it("does not replay a spent greet", () => {
+    expect(resolvePetAnimation({ ...calm, talking: true, suppress: "greet" }).name).toBe("idle");
+  });
+
+  it("falls through past the spent greet to the next rung", () => {
+    const input = { ...calm, talking: true, travelling: true, suppress: "greet" };
+    expect(resolvePetAnimation(input).name).toBe("run");
+  });
+
+  it("does not replay a spent alert, settling into idle", () => {
+    const input = { ...calm, tone: "warn" as const, previousTone: "ok" as const, suppress: "alert" };
+    expect(resolvePetAnimation(input).name).toBe("idle");
+  });
+
+  it("suppresses only the named one-shot, not a different one", () => {
+    const input = { ...calm, talking: true, suppress: "alert" };
+    expect(resolvePetAnimation(input).name).toBe("greet");
+  });
+
+  it("leaves looping states untouched by suppress", () => {
+    const input = { ...calm, tone: "hot" as const, suppress: "slump" };
+    expect(resolvePetAnimation(input).name).toBe("slump");
+  });
+});
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `npm test src/features/pet/state.test.ts`
+Expected: FAIL — `Cannot find module './state'`.
+
+- [ ] **Step 3: Implement `src/features/pet/state.ts`**
+
+```ts
+import type { Tone } from "../hud/tone";
+
+export type PetActivity = "idle" | "thinking" | "acting" | "error";
+
+export type PetInput = {
+  activity: PetActivity;
+  hasPending: boolean;
+  talking: boolean;
+  tone: Tone;
+  previousTone: Tone | null;
+  travelling: boolean;
+  /** A one-shot that has already played and must not replay. */
+  suppress?: string | null;
+};
+
+export type PetChoice = { name: string; oneShot: boolean };
+
+export function resolvePetAnimation(input: PetInput): PetChoice {
+  const spent = input.suppress ?? null;
+
+  if (input.activity === "acting") return { name: "working", oneShot: false };
+  if (input.activity === "thinking") return { name: "thinking", oneShot: false };
+  if (input.hasPending) return { name: "waiting", oneShot: false };
+  if (input.talking && spent !== "greet") return { name: "greet", oneShot: true };
+  if (input.activity === "error" && spent !== "slump") return { name: "slump", oneShot: true };
+  if (input.tone === "hot") return { name: "slump", oneShot: false };
+  if (
+    input.tone === "warn" &&
+    input.previousTone !== "warn" &&
+    input.previousTone !== "hot" &&
+    spent !== "alert"
+  ) {
+    return { name: "alert", oneShot: true };
+  }
+  if (input.travelling) return { name: "run", oneShot: false };
+  return { name: "idle", oneShot: false };
+}
+```
+
+Two guards here are deliberate and both are load-bearing:
+
+- `previousTone !== "hot"` — without it, a machine cooling from `hot` straight to `warn` re-triggers `alert`, and the pet celebrates a machine that is still hot.
+- `spent !== ...` on exactly the three `oneShot: true` branches, and nowhere else — `suppress` must not be able to block a looping state. Note `tone === "hot"` returns a **non**-one-shot `slump`, so a spent error-slump does not suppress the hot slump; they are the same animation for different reasons.
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `npm test`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/pet/state.ts src/features/pet/state.test.ts
+git commit -m "feat: add the pet priority ladder as a pure state machine"
+```
+
+---
+
+### Task 7: `activity` in the store, and its writers
+
+Spec §10.2 needs state that does not exist: `runTool` is invisible to React, and `useAskAssistant` declares no `mutationKey`, so a second caller would read `isPending: false` while a request is in flight.
+
+**Files:**
+- Modify: `src/features/assistant/store.ts`
+- Modify: `src/features/assistant/agent.ts`
+- Modify: `src/features/assistant/tools.ts:425-430`
+- Test: `src/features/assistant/store.test.ts` (create)
+
+**Interfaces:**
+- Consumes: `PetActivity` from Task 6.
+- Produces: store field `activity: PetActivity` (default `"idle"`) and setter `setActivity(activity: PetActivity): void`, alongside the existing fields.
+
+- [ ] **Step 1: Write the failing test**
+
+Create `src/features/assistant/store.test.ts`:
+
+```ts
+import { beforeEach, describe, expect, it } from "vitest";
+import { useAssistantStore } from "./store";
+
+describe("activity", () => {
+  beforeEach(() => {
+    useAssistantStore.setState({ activity: "idle" });
+  });
+
+  it("defaults to idle", () => {
+    expect(useAssistantStore.getState().activity).toBe("idle");
+  });
+
+  it("accepts a new activity", () => {
+    useAssistantStore.getState().setActivity("acting");
+    expect(useAssistantStore.getState().activity).toBe("acting");
+  });
+
+  it("returns to idle", () => {
+    useAssistantStore.getState().setActivity("error");
+    useAssistantStore.getState().setActivity("idle");
+    expect(useAssistantStore.getState().activity).toBe("idle");
+  });
+});
+```
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `npm test src/features/assistant/store.test.ts`
+Expected: FAIL — `activity` is `undefined`.
+
+- [ ] **Step 3: Add `activity` to the store**
+
+In `src/features/assistant/store.ts`, import `PetActivity` from `../pet/state`, add `activity: PetActivity` to the store type, initialize it to `"idle"`, and add:
+
+```ts
+setActivity: (activity) => set({ activity }),
+```
+
+- [ ] **Step 4: Run the test to verify it passes**
+
+Run: `npm test`
+Expected: PASS.
+
+- [ ] **Step 5: Wire the writers**
+
+In `src/features/assistant/tools.ts`, around the existing computer-controlling branch (`tools.ts:425`) so a failed tool is visible to the pet (Review Focus, spec §10.2):
+
+```ts
+// before the controlsComputer branch
+useAssistantStore.getState().setActivity("acting");
+// in the existing catch at ~line 428, before returning the error result
+useAssistantStore.getState().setActivity("error");
+// after the branch settles without error
+useAssistantStore.getState().setActivity("idle");
+```
+
+In `src/features/assistant/agent.ts`, set `"thinking"` when the model request begins and `"idle"` when the run finishes, both via `useAssistantStore.getState().setActivity(...)`.
+
+- [ ] **Step 6: Verify the wiring by hand**
+
+Run: `npm run tauri dev`, press `Alt+Space`, ask something that triggers a computer-controlling tool.
+Expected: no crash, and the app behaves exactly as before — this task changes no visible behavior. The `activity` value is consumed in Task 8.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/features/assistant/store.ts src/features/assistant/store.test.ts src/features/assistant/agent.ts src/features/assistant/tools.ts
+git commit -m "feat: track assistant activity in the store for the pet to read"
+```
+
+---
+
+### Task 8: The pet renders and idles
+
+First visible milestone (spec §11 phase 1): a pet at a fixed point in the stage window, idling.
+
+**Files:**
+- Create: `src/features/pet/PetSprite.tsx`
+- Create: `src/features/pet/Pet.tsx`
+- Create: `src/features/pet/useReducedMotion.ts`
+- Modify: `src/globals.css`
+- Modify: `src/features/assistant/Assistant.tsx`
+- Test: `src/features/pet/manifest.test.ts` (extended — the v1 / no-gaze fallback case)
+
+**Interfaces:**
+- Consumes: `parsePetManifest`, `animationAt`, `IDLE_FALLBACK` (Task 1); `petStylesheet`, `animationClassName`, `PET_SCALE` (Task 2); `resolveLocomotion` (Task 5); `resolvePetAnimation` (Task 6); `aggregateTone` (Task 4); the bundled asset (Task 3); `activity` (Task 7).
+- Produces:
+  - `PetSprite({ pet, animation, flip }: { pet: PetManifest; animation: string; flip: boolean })` — falls back to `IDLE_FALLBACK` when the pet does not declare `animation`
+  - `usePetStylesheet(pet, spritesheetUrl): void` — injects the generated CSS into the document once
+  - `Pet()` — the rig: sprite + panel
+
+**Testing note:** this is the first task with a component. Rather than add `jsdom` and a component-testing stack for one element, the fallback rule (the interesting logic) is already covered by `animationAt` in Task 1, and the rig's arithmetic by Task 5. So the test here is the **fallback-at-the-boundary** case in `PetSprite`'s own resolver — added to `manifest.test.ts` as one more case, not a new stack:
+
+```ts
+it("falls back to idle when the pet does not declare the chosen animation", () => {
+  // animationAt is the boundary: a v1 pet with no `gaze` must still idle
+  expect(animationAt(v1Pet, "gaze")).toBeNull();
+  expect(animationAt(v1Pet, IDLE_FALLBACK)).not.toBeNull();
+});
+```
+
+- [ ] **Step 1: Write the failing test**
+
+Add the case above to `src/features/pet/manifest.test.ts`, using a 9-row pet literal (Review Focus 5 — this is the `music-player-buddy/` shape):
+
+```ts
+const v1 = {
+  id: "v1-pet", displayName: "V1", spritesheet: "spritesheet.webp",
+  frameWidth: 192, frameHeight: 208, columns: 8,
+  animations: { idle: { row: 0, frames: 6, loopMs: 5500 } },
+};
+
+it("a v1 pet has no gaze and resolves to its idle fallback", () => {
+  const pet = parsePetManifest(v1);
+  expect(animationAt(pet, "gaze")).toBeNull();
+  expect(animationAt(pet, IDLE_FALLBACK)).not.toBeNull();
+});
+```
+
+Run: `npm test`
+Expected: PASS — the loader already supports this; the test pins it so nothing in phases 1–3 can start assuming gaze exists.
+
+- [ ] **Step 2: Add the reduced-motion carve-out to `src/globals.css`**
+
+Replace the existing block (spec §10.5). Transitions stay disabled everywhere; only the pet's animation is carved out, and it slows down instead of stopping:
+
+```css
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+  *:not(.pet-sprite) {
+    animation: none !important;
+  }
+  :root {
+    --pet-slowdown: 2;
+  }
+}
+```
+
+- [ ] **Step 3: Implement `src/features/pet/PetSprite.tsx`**
+
+```tsx
+import { useEffect } from "react";
+import { animationClassName, petStylesheet } from "./keyframes";
+import { IDLE_FALLBACK, animationAt, type PetManifest } from "./manifest";
+
+export function usePetStylesheet(pet: PetManifest, spritesheetUrl: string): void {
+  useEffect(() => {
+    const tag = document.createElement("style");
+    tag.dataset.pet = pet.id;
+    tag.textContent = petStylesheet(pet, spritesheetUrl);
+    document.head.append(tag);
+    return () => tag.remove();
+  }, [pet, spritesheetUrl]);
+}
+
+export function PetSprite({
+  pet, animation, flip, onAnimationEnd,
+}: {
+  pet: PetManifest;
+  animation: string;
+  flip: boolean;
+  onAnimationEnd?: () => void;
+}) {
+  // A pet that does not declare the chosen animation idles instead of rendering an
+  // empty background. `animationAt` is the boundary.
+  const resolved = animationAt(pet, animation) ? animation : IDLE_FALLBACK;
+
+  return (
+    <div
+      aria-hidden="true"
+      className={`pet-sprite ${animationClassName(resolved)}`}
+      style={{ transform: flip ? "scaleX(-1)" : undefined }}
+      // Only finite animations fire this; an `infinite` loop never does, so the idle
+      // and looping states cannot accidentally report themselves as finished.
+      onAnimationEnd={onAnimationEnd}
+    />
+  );
+}
+```
+
+- [ ] **Step 4: Create `src/features/pet/useReducedMotion.ts`**
+
+Spec §10.5 requires that reduced-motion users get a pet that does not roam. CSS cannot express that on its own — the global rule kills the `transition`, which would make the walk *teleport* rather than stop — so the mode is forced to `docked` in JS.
+
+```tsx
+import { useEffect, useState } from "react";
+
+const QUERY = "(prefers-reduced-motion: reduce)";
+
+export function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() => window.matchMedia(QUERY).matches);
+
+  useEffect(() => {
+    const query = window.matchMedia(QUERY);
+    const onChange = () => setReduced(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+
+  return reduced;
+}
+```
+
+- [ ] **Step 5: Implement `src/features/pet/Pet.tsx`**
+
+Reads stats and the store, resolves locomotion and the animation, renders the sprite inside a positioned rig. The rig's position reuses the existing `--x`/`--y` custom-property convention from `SpeechBubble` (`x/10` percent). `previous` and `previousTone` are refs so the resolvers can diff against the last committed frame, and `spent` is the one-shot name reported by `animationend`.
+
+Two details the signature does not reveal: the refs are written in an **effect**, not during render (writing a ref during render is wrong under React 19's double-invoke), and the `cursorVisible` early return sits **after** every hook so hook order stays stable when the pet is hidden.
+
+```tsx
+import { useEffect, useRef, useState } from "react";
+import petJson from "../../assets/pets/mimo/pet.json";
+import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp";
+import type { GridPoint } from "../../lib/schemas";
+import { useAssistantStore } from "../assistant/store";
+import { useCursorPosition } from "../assistant/useAssistant";
+import { aggregateTone, type Tone } from "../hud/tone";
+import { useSystemStats } from "../hud/useSystemStats";
+import { PetSprite, usePetStylesheet } from "./PetSprite";
+import { resolveLocomotion } from "./locomotion";
+import { parsePetManifest } from "./manifest";
+import { resolvePetAnimation } from "./state";
+import { usePrefersReducedMotion } from "./useReducedMotion";
+
+const pet = parsePetManifest(petJson);
+
+export function Pet() {
+  usePetStylesheet(pet, spritesheetUrl);
+
+  const { data: stats } = useSystemStats();
+  const cursorMode = useAssistantStore((s) => s.cursorMode);
+  const cursorVisible = useAssistantStore((s) => s.cursorVisible);
+  const pointer = useAssistantStore((s) => s.pointer);
+  const activity = useAssistantStore((s) => s.activity);
+  const pending = useAssistantStore((s) => s.pending);
+  const talking = useAssistantStore((s) => s.talking);
+
+  const reducedMotion = usePrefersReducedMotion();
+  const mode = reducedMotion ? "docked" : cursorMode;
+
+  const { data: liveCursor } = useCursorPosition(cursorVisible && mode === "following");
+
+  const previous = useRef<GridPoint | null>(null);
+  const previousTone = useRef<Tone | null>(null);
+  const [spent, setSpent] = useState<string | null>(null);
+
+  const { target, travelling, facesLeft } = resolveLocomotion({
+    mode,
+    pointer,
+    liveCursor,
+    previous: previous.current,
+  });
+
+  const tone = aggregateTone(stats);
+  const choice = resolvePetAnimation({
+    activity,
+    hasPending: pending !== null,
+    talking,
+    tone,
+    previousTone: previousTone.current,
+    travelling,
+    suppress: spent,
+  });
+
+  useEffect(() => {
+    previous.current = target;
+    previousTone.current = tone;
+  }, [target.x, target.y, tone]);
+
+  // Once the ladder leaves a one-shot behind, the slot is free for the next one.
+  useEffect(() => {
+    if (!choice.oneShot) setSpent(null);
+  }, [choice.oneShot]);
+
+  if (!cursorVisible) return null;
+
+  const name = choice.name === "run" ? (facesLeft ? "runLeft" : "runRight") : choice.name;
+
+  return (
+    <div
+      className="pointer-events-none fixed top-(--y) left-(--x) transition-[top,left] ease-out duration-500"
+      style={{ "--x": `${target.x / 10}%`, "--y": `${target.y / 10}%` } as React.CSSProperties}
+    >
+      <PetSprite
+        pet={pet}
+        animation={name}
+        flip={facesLeft}
+        onAnimationEnd={() => setSpent(choice.name)}
+      />
+    </div>
+  );
+}
+```
+
+Then render it in `src/features/assistant/Assistant.tsx`:
+
+```tsx
+<Pet />
+```
+
+while leaving `PointerCursor` in place for now, so the pet and the cursor are both visible during this task. `PointerCursor` is removed in the next task.
+
+- [ ] **Step 6: Run the tests and the app**
+
+Run: `npm test`
+Expected: PASS.
+
+Run: `npm run tauri dev`
+Expected: a pet sitting at `HOME_POINT` (bottom-centre), cycling through its idle row — visibly breathing/looping, not a frozen frame. Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse, switching to `runRight` while moving right and `runLeft` while moving left, and mirroring when it faces left.
+
+Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
+
+Finally, verify reduced motion: System Settings → Accessibility → Display → **Reduce motion** on. Expected: the pet keeps idling (it is the one element carved out of the global kill rule) but **stays at home** — `⌃⌥F` and `⌃⌥P` no longer move it. Turn it back off.
+
+**If the pet shows a blank box**, the sheet failed to load — check `background-image` in the injected `<style>` tag and that the `.webp` is in the bundle. **If it shows one static frame**, the `step-end`/selector contract in Task 2 is wrong. **If it freezes entirely with Reduce Motion on**, the `*:not(.pet-sprite)` carve-out in `globals.css` did not apply.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add src/features/pet/PetSprite.tsx src/features/pet/Pet.tsx src/globals.css src/features/assistant/Assistant.tsx src/features/pet/manifest.test.ts
+git commit -m "feat: render the sprite pet and idle it in the stage"
+```
+
+---
+
+### Task 9: The pet becomes the pointer
+
+Spec §11 phase 2 — this deletes `PointerCursor` and makes the pet the thing the existing hotkeys move. `point_at` starts moving a pet instead of a triangle, for free, because it drives the same `cursorMode` path.
+
+**Files:**
+- Modify: `src/features/assistant/Assistant.tsx`
+- Delete: `src/features/assistant/PointerCursor.tsx`
+
+**Interfaces:**
+- Consumes: `Pet` from Task 8.
+- Produces: nothing new — `CursorMode`, `HOME_POINT`, and the hotkeys (`⌃⌥P`, `⌃⌥F`, `⌃⌥D`) are unchanged, and `cursorVisible` still gates visibility.
+
+`Pet.tsx` already returns `null` when `cursorVisible` is false (Task 8, Step 5), so `⌃⌥H` keeps meaning "hide the pointer" without further work. This task is the deletion plus the verification that nothing else was riding on the triangle.
+
+- [ ] **Step 1: Remove `PointerCursor`**
+
+Delete `src/features/assistant/PointerCursor.tsx` and its import and element from `src/features/assistant/Assistant.tsx`.
+
+- [ ] **Step 2: Verify every hotkey still has its meaning**
+
+Run: `npm test` — Expected: PASS.
+Run: `npm run tauri dev`, then:
+- `⌃⌥P` (point here) → pet walks to the pointer and stays. This is the `point_at` path.
+- `⌃⌥F` (follow) → pet tracks the mouse.
+- `⌃⌥D` (go home) → pet returns to bottom-centre.
+- `⌃⌥H` (toggle cursor) → pet disappears and reappears.
+- `Alt+Space` → assistant bar opens; the pet keeps animating.
+
+Expected: all five behave as they did with the triangle, but with a walking pet.
+
+- [ ] **Step 3: Commit**
+
+```bash
+git add src/features/assistant/Assistant.tsx
+git rm src/features/assistant/PointerCursor.tsx
+git commit -m "feat: the pet replaces the pointer cursor"
+```
+
+---
+
+### Task 10: The panel rides the pet
+
+Spec §11 phase 3. The stats panel is reparented into the pet's container and hidden while the pet is following or pinned, since a panel glued to the cursor would cover the thing the user is pointing at.
+
+**Files:**
+- Modify: `src/features/pet/Pet.tsx`
+- Modify: `src/features/hud/Hud.tsx`
+- Test: `src/features/hud/Hud.tsx` is presentation only — the conditional is the logic, and it is asserted by hand in Step 4.
+
+**Interfaces:**
+- Consumes: `Hud` from `src/features/hud/Hud.tsx`.
+- Produces: panel placement inside the pet's rig; `Hud` loses its drag affordance.
+
+- [ ] **Step 1: Drop the window-drag affordance from `Hud.tsx`**
+
+Remove `startDragging`, the `onMouseDown` handler, the `getCurrentWindow` import, and the `cursor-grab active:cursor-grabbing` classes. This is required by spec §8.1: in a fullscreen stage, `startDragging()` would drag the coordinate origin out from under the pet.
+
+- [ ] **Step 2: Render the panel inside the rig, conditionally**
+
+In `src/features/pet/Pet.tsx`, add the panel beside the sprite. Use the **effective** `mode` from Task 8, not `cursorMode` — otherwise a reduced-motion user, who is pinned to `docked`, would lose the panel entirely:
+
+```tsx
+const panelVisible = mode === "docked";
+```
+
+and inside the positioned rig, after `<PetSprite ... />`:
+
+```tsx
+{panelVisible ? (
+  <div className="absolute top-1/2 left-full ml-3 w-[240px] -translate-y-1/2">
+    <Hud />
+  </div>
+) : null}
+```
+
+`Hud`'s root is `flex size-full`, so it needs a concrete width from this wrapper.
+
+- [ ] **Step 3: Flip the panel side near the right edge**
+
+So the panel never runs offscreen, add to the rig's wrapper:
+
+```tsx
+const panelOnLeft = target.x > 600;
+```
+
+and use `` `${panelOnLeft ? "right-full mr-3" : "left-full ml-3"}` `` in place of the fixed side classes.
+
+- [ ] **Step 4: Verify by hand**
+
+Run: `npm test` — Expected: PASS.
+Run: `npm run tauri dev`, then:
+- Default (`docked`): the panel sits beside the pet at bottom-centre and shows live cpu / mem / temp.
+- `⌃⌥F` or `⌃⌥P`: the panel disappears and only the pet travels.
+- `⌃⌥D`: the panel reappears with the pet at home.
+- Move the pet past `x = 600` (e.g. `⌃⌥P` near the right edge): the panel switches to the pet's left side.
+- Confirm the numbers still update once a second, and that clicking anywhere still reaches the app underneath — the pet must not have made the window interactive (spec §9).
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/pet/Pet.tsx src/features/hud/Hud.tsx
+git commit -m "feat: the stats panel rides along with the pet"
+```
+
+---
+
+### Task 11: Retire the `overlay` window
+
+Spec §8.1. Two HUD surfaces can disagree, and the small always-on-top panel sits in the corner the pet is meant to roam through. This is the last task because it is the only one that can break the app's startup.
+
+**Files:**
+- Modify: `src-tauri/tauri.conf.json`
+- Modify: `src-tauri/src/lib.rs`
+- Modify: `src-tauri/capabilities/default.json`
+- Modify: `src/App.tsx`
+
+**Interfaces:**
+- Consumes: nothing.
+- Produces: a single-window app. `ASSISTANT_LABEL` remains the only window label.
+
+- [ ] **Step 1: Remove the window from config and capability**
+
+In `src-tauri/tauri.conf.json`, delete the entire `overlay` window object from `app.windows` (the 340×156 entry at `32,32`).
+In `src-tauri/capabilities/default.json`, change `"windows": ["overlay", "assistant"]` to `"windows": ["assistant"]`.
+
+- [ ] **Step 2: Remove it from Rust**
+
+In `src-tauri/src/lib.rs`:
+- Delete `const OVERLAY_LABEL: &str = "overlay";`
+- Delete the `hud` lookup (`get_webview_window(OVERLAY_LABEL).expect(...)`)
+- Delete `overlay::apply(&hud);`
+- Change `let windows = vec![hud, assistant];` to `let windows = vec![assistant];`
+
+Leave the 2-second z-order refresher in place — it still has the assistant window to refresh.
+
+- [ ] **Step 3: Collapse the label branch in `App.tsx`**
+
+There is now only one window, so the branch is dead:
+
+```tsx
+import { Assistant } from "./features/assistant/Assistant";
+
+function App() {
+  return (
+    <main className="h-full">
+      <Assistant />
+    </main>
+  );
+}
+
+export default App;
+```
+
+Remove the now-unused `getCurrentWindow` and `ASSISTANT_LABEL` imports from this file. `ASSISTANT_LABEL` stays used in `src/lib/tauri.ts` for `setInteractive`.
+
+- [ ] **Step 4: Verify the app starts and the pet is intact**
+
+Run: `npm test` — Expected: PASS.
+Run: `npm run build` — Expected: `tsc` reports no unused-import or missing-symbol errors.
+Run: `npm run tauri dev`.
+Expected:
+- The app launches with **no panic** — in particular no `the 'overlay' window is declared in tauri.conf.json` panic, which is what a half-finished removal produces.
+- The pet idles at bottom-centre with the panel beside it.
+- Stats still update once a second (the `useSystemStats` poll is unchanged).
+- `⌃⌥P` / `⌃⌥F` / `⌃⌥D` / `⌃⌥H` all still work, and `Alt+Space` opens the assistant bar.
+- Clicking through to the app underneath still works.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src-tauri/tauri.conf.json src-tauri/src/lib.rs src-tauri/capabilities/default.json src/App.tsx
+git commit -m "refactor: retire the overlay window in favour of the single pet stage"
+```
+
+---
+
+## Deferred to a follow-on plan
+
+Phases 4–6 of the spec, all additive on top of Task 11:
+
+- **Phase 4 — Mood.** The ladder is already wired to `aggregateTone` (Task 4) and returns `alert`/`slump` (Task 6), so this is mostly tuning plus the one-shot completion callback that resets a reaction to its steady state.
+- **Phase 5 — Wander.** Autonomous roaming: a target-picking function feeding `resolveLocomotion`'s `previous`, plus the "stop roaming when hot" rule from spec §10.4. Also the point at which the panel becomes visible during wander, per Task 10's `panelVisible` conditional.
+- **Phase 6 — Gaze.** The manifest and `frameOffset` already handle the 16-frame strip across rows 9–10 (Task 1), and `state.ts` is untouched by it. Needs the 10 Hz cursor poll, 16-sector quantisation, the 24px dead zone, the 1200ms idle reset, and the `mirrorCodexV2GazeIndex` mirror rule.
+
+Also still deferred, unchanged from the spec: a **grabbable pet** (§9) and **multi-monitor roaming** (§8.1).
