@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import petJson from "../../assets/pets/mimo/pet.json";
 import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp";
 import type { GridPoint } from "../../lib/schemas";
-import { useAssistantStore } from "../assistant/store";
+import { HOME_POINT, useAssistantStore, type CursorMode } from "../assistant/store";
 import { useCursorPosition } from "../assistant/useAssistant";
 import { Hud } from "../hud/Hud";
 import { aggregateTone, type Tone } from "../hud/tone";
@@ -11,9 +11,12 @@ import { PetSprite, usePetStylesheet } from "./PetSprite";
 import { PET_SCALE } from "./keyframes";
 import { GRID_MAX, resolveLocomotion } from "./locomotion";
 import { parsePetManifest } from "./manifest";
+import { resolvePresence, type Presence } from "./presence";
 import { resolvePetAnimation, resolveSprite } from "./state";
+import { useInputIdleSeconds } from "./useInputIdle";
 import { useLegs } from "./useLegs";
 import { usePrefersReducedMotion } from "./useReducedMotion";
+import { useWander } from "./useWander";
 
 const pet = parsePetManifest(petJson);
 
@@ -21,6 +24,43 @@ const pet = parsePetManifest(petJson);
 // 144 × 156 for the bundled sheet at `PET_SCALE` 0.75.
 const PET_WIDTH = pet.frameWidth * PET_SCALE;
 const PET_HEIGHT = pet.frameHeight * PET_SCALE;
+
+// Where the pet is *sent*, in presence's own precedence — §4.3's halt, §7's roam, §4's parked
+// rows, then §6.2's exit. Module scope and an if-chain rather than a nested ternary, so each
+// branch can say why it sits where it does; the order is the spec's and is not to be re-derived.
+function resolveLegTarget(args: {
+  presence: Presence;
+  cursorMode: CursorMode;
+  /** The target the pet was last sent to under a presence that was not `halted` (§4.3). */
+  previousTarget: GridPoint;
+  wander: GridPoint | null;
+  locomotionTarget: GridPoint;
+}): GridPoint {
+  // A hot machine stops the pet where it stands, so the target it *already had* stays: it is
+  // what the pet was walking to, and a fresh target here would walk it home — the opposite of
+  // calm, and a bug the cancel below only papers over. Deliberately not `legs.target`, which a
+  // cancel has already moved to the point the pet froze at (§4.4).
+  if (args.presence === "halted") return args.previousTarget;
+  // A drawn target, or home for the render before the hook has one.
+  if (args.presence === "roaming") return args.wander ?? HOME_POINT;
+  if (args.presence === "parked") {
+    // Parked at the dock is home. Parked while following or pinned is the pointer, which must
+    // still win there and is not a "home": `resolveLocomotion` stays live for exactly these two
+    // modes, and §4's row 3 is why they are parked rather than roaming.
+    //
+    // There is deliberately no `⌃⌥D` branch anywhere in this mapping, and its absence is not an
+    // oversight (§7.5): `dock()` stamps `requestedAt`, so the hold parks the pet, and a docked
+    // pet's target is `HOME_POINT` — which *is* the "come here now" the user asked for. When the
+    // hold expires, presence returns to `roaming` and `useWander` draws a *fresh* target, which
+    // is the "waits a beat, then resumes wandering" — the beat being the hold itself. No new
+    // state, no latched mode, and nothing for this file to do.
+    return args.cursorMode === "docked" ? HOME_POINT : args.locomotionTarget;
+  }
+  // `aside`, and `hidden` — which unmounts the rig below until Task 6's phase machine lands.
+  // Both end up as the exit leg (§6.2-§6.4), which is Task 6's override; until it lands they
+  // fall through to home.
+  return HOME_POINT;
+}
 
 export function Pet() {
   usePetStylesheet(pet, spritesheetUrl);
@@ -32,11 +72,21 @@ export function Pet() {
   const activity = useAssistantStore((s) => s.activity);
   const pending = useAssistantStore((s) => s.pending);
   const talking = useAssistantStore((s) => s.talking);
+  const requestedAt = useAssistantStore((s) => s.requestedAt);
 
   const reducedMotion = usePrefersReducedMotion();
   const mode = reducedMotion ? "docked" : cursorMode;
 
   const { data: liveCursor } = useCursorPosition(cursorVisible && mode === "following");
+
+  // The OS's own idle reading, or `null` where it cannot be read (spec §4.2). `true` because the
+  // hook polls itself at `IDLE_POLL_MS` with `refetchIntervalInBackground`, and every threshold it
+  // is compared against lives in `presence.ts`, not in the hook. The ticking number is also the
+  // only clock this component has: nothing in the store moves when the user simply stops typing,
+  // so the cross into `AWAY_AFTER_S`, and the return out of it, are both read here.
+  const idleSeconds = useInputIdleSeconds(true);
+
+  const tone = aggregateTone(stats);
 
   const previousTone = useRef<Tone | null>(null);
   const rigRef = useRef<HTMLDivElement | null>(null);
@@ -63,20 +113,59 @@ export function Pet() {
 
   // The query hands back `undefined` until it has a reading; `resolveLocomotion`
   // distinguishes only "a point" from "no point", so the two collapse to `null`.
-  const { target } = resolveLocomotion({
+  // This is the *pointer* target, and no longer the pet's target on its own: presence below
+  // outranks it for every case but an explicit follow or point, where §4's row 3 keeps the
+  // pointer winning. It stays a live call for those two modes rather than becoming dead code.
+  const { target: locomotionTarget } = resolveLocomotion({
     mode,
     pointer,
     liveCursor: liveCursor ?? null,
   });
 
+  // Presence's row 4 is the pose ladder's own "not idle" (base spec §10.2): `activity !== "idle"`,
+  // a confirmation pending, or an answer landing. The ladder needs those three apart — they are
+  // separate rungs there, with separate one-shots — so the condition is named once here and
+  // presence reads it, rather than a second copy of it growing beside the ladder's call.
+  const hasPending = pending !== null;
+  const busy = activity !== "idle" || hasPending || talking;
+
+  // Task 1's policy, called for the first time: this one value decides where the pet is sent and
+  // whether it roams at all, the way `choice` below decides what it plays. The store's stamp is an
+  // absolute epoch time and the policy takes an age, so the subtraction belongs here rather than
+  // in the store.
+  const presence = resolvePresence({
+    cursorVisible,
+    mode,
+    busy,
+    tone,
+    reducedMotion,
+    idleSeconds,
+    explicitRequestMsAgo: requestedAt === null ? null : Date.now() - requestedAt,
+  });
+
+  const wander = useWander(presence === "roaming", { halfWidthPx: PET_WIDTH / 2 });
+
+  // §4.3's "the target it already had", kept beside the previous presence whose transition it is
+  // the remember-half of. The mount value is the mount locomotion target, so a machine that is
+  // already hot on the very first render stops the pet where it was drawn, not at `{0, 0}`.
+  const previousTarget = useRef<GridPoint>(locomotionTarget);
+  const previousPresence = useRef<Presence>(presence);
+
+  const legTarget = resolveLegTarget({
+    presence,
+    cursorMode,
+    previousTarget: previousTarget.current,
+    wander,
+    locomotionTarget,
+  });
+
   // Everything about *how* the pet gets there — the leg's duration, its facing, whether it is
   // still walking, and where it stopped if the leg was cancelled — is the hook's (spec §5).
-  const legs = useLegs(target, { reducedMotion, measure });
+  const legs = useLegs(legTarget, { reducedMotion, measure });
 
-  const tone = aggregateTone(stats);
   const choice = resolvePetAnimation({
     activity,
-    hasPending: pending !== null,
+    hasPending,
     talking,
     tone,
     previousTone: previousTone.current,
@@ -111,6 +200,28 @@ export function Pet() {
     });
   }, [talking, activity, tone]);
 
+  // The remember-half of `halted`: while presence is anything else, this holds the target the
+  // pet is being sent to, so the render that goes hot reuses it rather than generating a new one
+  // (§4.3). A ref rather than state, because nothing renders *from* it — `resolveLegTarget` reads
+  // it on the transition and on no other render.
+  useEffect(() => {
+    if (presence !== "halted") previousTarget.current = legTarget;
+  }, [presence, legTarget]);
+
+  // Leaving `roaming` ends a leg in flight where it stands (§4.4). The hot case is the reason
+  // this exists: a machine that goes hot mid-walk must stop and slump, not glide to its target
+  // with the slump already on (`Review Focus 4`), and a tool starting or a confirmation arriving
+  // mid-walk is the same rule. `previousPresence` is what makes it a transition detector — the
+  // effect also re-runs whenever `travelling` moves, and without the guard every later leg would
+  // be cancelled the moment it began, so a parked pet's pointer-following would freeze the pet
+  // on the spot. The cancel itself re-anchors the *next* leg to where the pet actually stopped,
+  // which is why nothing here needs to know what `legs.target` currently holds.
+  useEffect(() => {
+    const wasRoaming = previousPresence.current === "roaming";
+    previousPresence.current = presence;
+    if (wasRoaming && presence !== "roaming" && legs.travelling) legs.cancel();
+  }, [presence, legs.travelling, legs.cancel]);
+
   if (!cursorVisible) return null;
 
   // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
@@ -135,12 +246,14 @@ export function Pet() {
   // **The flip cannot fire today, which is worth knowing rather than discovering.** The
   // panel is visible only in `docked`, and `resolveLocomotion` sends every mode that is not
   // pinned-with-pointer or following-with-reading to `home` *without consulting the
-  // pointer* — so `target` is always `HOME_POINT` (500, 950) whenever this line runs, and
-  // `500 > 600` is false. It stays because spec §11 phase 3 asks for it and phase 5's
+  // pointer* — so `locomotionTarget` is always `HOME_POINT` (500, 950) whenever this line
+  // runs, and `500 > 600` is false. It stays because spec §11 phase 3 asks for it and phase 5's
   // wander is where it comes alive; the one reachable case now is a `⌃⌥D` return from the
-  // far right, where `target` jumps home while the rig is still mid-transition, mounting
-  // the panel on the right of a pet that is briefly still near the edge.
-  const panelOnLeft = target.x > 600;
+  // far right, where `locomotionTarget` jumps home while the rig is still mid-transition,
+  // mounting the panel on the right of a pet that is briefly still near the edge. The input is
+  // the one thing about this line Task 8 changes, to the leg's rendered position via
+  // `resolvePanelSide`.
+  const panelOnLeft = locomotionTarget.x > 600;
 
   return (
     // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
