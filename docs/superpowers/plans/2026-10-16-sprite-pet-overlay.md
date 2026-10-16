@@ -294,6 +294,7 @@ Turns a manifest into CSS. This is the only place that knows what a sprite sheet
 
 - **Scaling needs no sheet height.** `background-size: calc(<columns × frameWidth>px * var(--pet-scale)) auto` — `auto` derives the height from the image's own aspect ratio, so the manifest never has to declare how many rows the sheet has. Positions use the same factor: `calc(-<frameWidth>px * var(--pet-scale) * <column>)`.
 - **Stepping needs `step-end`, not `steps(N)`.** Emit `frames` keyframe selectors at `i/frames × 100%` for `i = 0 … frames-1`, and give the animation `animation-timing-function: step-end`. Each interval then holds the frame that opened it, and the final keyframe's value fills forward to `100%` — which is the closing hold the last frame needs. `steps(N)` on evenly spaced keyframes would hold each frame for the *next* interval instead and drop the last frame entirely.
+- **A finite animation needs `forwards`, and this is not a nicety.** `step-end` governs what happens *during* each interval; `animation-fill-mode` governs what happens *after the animation ends*, and the `animation` shorthand resets it to `none` unless you say otherwise. With `none` the element reverts to the un-animated `background-position` — and since nothing in this sheet sets `background-position` outside a keyframe, that is its initial value, `0% 0%`, i.e. cell (row 0, column 0). For `slump` that cell is the `idle` row's first frame, so a finite slump **ends by standing the pet up** and leaving it there: the class never changes while the tone holds, and a finished animation does not restart. `forwards` keeps the last keyframe, which is the pose the design actually wants. Infinite loops never finish, so the finite branch is the only one that takes a fill — and keeping it off the infinite branch leaves `pet-anim-idle`'s emitted string exactly as it was.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -383,7 +384,7 @@ describe("iteration counts", () => {
 
   it("honours a declared iteration count", () => {
     expect(css).toContain(
-      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2",
+      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2 forwards",
     );
   });
 });
@@ -474,8 +475,19 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
     ).join("\n");
 
+    // A *finite* animation must hold its last keyframe, so the finite branch carries
+    // `forwards`. Without it the shorthand resets `animation-fill-mode` to `none`, and when
+    // the animation ends the element reverts to `background-position`'s initial value,
+    // `0% 0%` — cell (row 0, column 0), which is the `idle` row's *first frame*. Nothing
+    // else in the sheet sets `background-position`, so the revert is to that cell and not to
+    // any pose. The hot-machine slump (§10.4) is where it shows: `slump` is finite, the class
+    // does not change while the tone holds, and a finished animation does not restart — so
+    // the pet would *stand up*, motionless, instead of slumping where it is. Infinite loops
+    // never finish, so they take no fill and their emitted string is unchanged.
+    const fill = animation.iterations === undefined ? "" : " forwards";
+
     rules.push(`.${animationClassName(name)} {
-  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"};
+  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"}${fill};
 }
 
 @keyframes ${animationClassName(name)} {
@@ -1618,6 +1630,8 @@ Expected: PASS.
 Run: `pnpm tauri dev`
 Expected: a pet sitting at `HOME_POINT` (bottom-centre), **wholly inside the window — the entire pet, feet to head, not just its head above the bottom edge**, cycling through its idle row — visibly breathing/looping, not a frozen frame. The clipping half of that is the check that the rig's `-translate-x-1/2 -translate-y-full` is present: without it the pet is 73% below the window bottom at rest, which is easy to mistake for "the pet is small" rather than "the pet is cut off". Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse and **faces the way it is going** — moving left, its legs must run leftward, not rightward, and its body must lead with the left side. This is the pairing most likely to look wrong while still animating: the sprite is mirrored by the container and the row is the opposite direction's, so the two only cancel out if both are applied. If the pet appears to moonwalk — gliding left while its legs run right — they are inverted. Confirm it also mirrors while idling and greeting, so every pose faces the travel direction. While following, also drive the pointer to all four edges of the screen and confirm the pet stays **wholly** visible at each. The bottom edge is the case a raised `HOME_POINT.y` would have left broken; the top edge is the case the feet anchor creates, since a pet anchored by its feet at `top: 0` is entirely above the window. If the pet vanishes or is cut off at any edge, the `clamp()` on `--x`/`--y` is missing or its min/max are wrong — the pet spends real time at the top edge during ordinary mousing, so this is not an exotic case.
 
+Then, with the pointer parked on the menu bar, ask a **second, different** question: not "is the pet visible" — it is — but **"does it still read as pointing at the menu bar?"** The clamp holds the pet wholly on screen by *refusing* to follow the coordinate further, so in the top 156px band the pet's feet sit at a fixed 156px and the target ends up *above* its head, the reverse of the usual arrangement; the same happens in the outer 72px on each side. `travelling` is still computed from the unclamped grid target, so while pinned there the pet runs on the spot. Both are the accepted cost of never losing the indicator, and deliberately not fixed — but "wholly on screen" and "still pointing at the right thing" are separate questions, and the clamp comment's claim that the body stays above the coordinate is not true inside those bands. Judge whether the pet reads as *indicating* in the clamp bands; if it reads as broken rather than as "pressed against the edge", that is a design finding for the final review, not a bug in this task.
+
 Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
 
 Then check spec §10.2's pose table, which becomes visible for the first time in this task — Task 7 created the `activity` writers but rendered nothing, so nothing before now could show them and nothing after now revisits them:
@@ -1627,7 +1641,9 @@ Then check spec §10.2's pose table, which becomes visible for the first time in
 - **`waiting`** (row 6): trigger an important action so the confirmation dialog appears. The pet waits rather than idling.
 - **`error`** (row 5) **via the stop path**: while a computer-controlling action is running, press `⌃⌥S`. The pet must show the error pose rather than sitting in `working`. This is the check that §10.2 row 5's second half works — "the run errored **or was stopped**" — and the stop path has no other signal, since `stopComputerControl` writes only a bubble.
 
-The two mood poses need an actually-warm machine rather than a keypress, so check them only if this one is hot: `slump` (row 5, the hot steady state) should hold, and a hot machine should `alert` once on first sight and then not re-alert while it stays hot.
+The two mood poses need an actually-warm machine rather than a keypress, so check them only if this one is hot: `slump` (row 5, the hot steady state) should play its two iterations and then **hold a slumped pose** — and a hot machine should `alert` once on first sight and then not re-alert while it stays hot.
+
+That hold is the one place where a *finished* animation's behaviour is visible, so state the expectation precisely rather than as "it stops": the pet must hold its **slumped** frame. An `animation` shorthand without `animation-fill-mode` resets the property to `none`, and when a finite animation ends with `none` the element reverts to `background-position`'s initial value, `0% 0%` — which is cell (row 0, column 0), the `idle` row's first frame. So the failure looks like the pet *standing up* and freezing, not like a missing animation: it is a valid frame, and it never restarts because the class never changes. If you see that, the `forwards` in `petStylesheet`'s finite branch is missing. An earlier draft of this step asserted the pet "holds its final pose" without naming which pose, which is exactly the ambiguity that hid this — hence the wording above.
 
 Finally, verify reduced motion: System Settings → Accessibility → Display → **Reduce motion** on. Expected: the pet keeps idling (it is the one element carved out of the global kill rule) but **stays at home** — `⌃⌥F` and `⌃⌥P` no longer move it. Turn it back off.
 
@@ -1665,7 +1681,7 @@ Delete `src/features/assistant/PointerCursor.tsx` and its import and element fro
 Run: `pnpm test` — Expected: PASS.
 Run: `pnpm tauri dev`, then:
 - `⌃⌥P` (point here) → pet walks to the pointer and stays. This is the `point_at` path.
-- `⌃⌥F` (follow) → pet tracks the mouse.
+- `⌃⌥F` (follow) → pet tracks the mouse. This is also the last chance to judge **follow latency**, because the comparison point is being deleted in this very step: `PointerCursor` used `duration-100` while following and `duration-500` otherwise, and the pet's rig carries a flat `duration-500` for every mode. With a ~60ms cursor poll restarting a 500ms ease-out each time, the pet converges only part-way between polls and visibly trails the pointer — a float, not a lag that settles. If it reads as sluggish, mirror `PointerCursor`'s speed class on the rig (`mode === "following" ? "duration-100" : "duration-500"`) and record it; the calibration is otherwise lost with the file.
 - `⌃⌥D` (go home) → pet returns to bottom-centre.
 - `⌃⌥H` (toggle cursor) → pet disappears and reappears.
 - `Alt+Space` → assistant bar opens; the pet keeps animating.
@@ -1731,7 +1747,7 @@ const panelOnLeft = target.x > 600;
 
 and use `` `${panelOnLeft ? "right-full mr-3" : "left-full ml-3"}` `` in place of the fixed side classes.
 
-`600` is calibrated rather than arbitrary: the assistant window is sized to the primary monitor, so `600/1000` of its width is the point at which a panel needing `w-[240px]` plus `ml-3`'s 12px stops fitting on the pet's right. Measured against the declared 1440×900 it lands at 864px, leaving 576px of headroom — so it flips comfortably early rather than just in time. Parked for the final review instead of fixed here: the window is resizable, so shrinking it far enough reintroduces an overrun near the right edge. This is a heuristic tuned to the declared size, not a computed fit, and it should not be mistaken for one.
+`600` is calibrated rather than arbitrary, but **not against `tauri.conf.json`'s 1440×900** — that figure is overridden at startup: `lib.rs` calls `fit_to_primary_monitor(&assistant)`, which sets the window to the whole primary monitor, so the declared size is a pre-fit placeholder. The real basis is the pixel width at which a bottom-centre-anchored pet's box plus a panel stops fitting on the pet's right: the rig's right edge sits 72px past the anchor and the panel needs another `w-[240px]` plus `ml-3`'s 12px, so the panel's right edge is `0.6W + 324px`, and it fits while `W ≥ 810px`. On the 1440-wide display this was developed against, the flip lands at 864px with 576px of headroom — comfortably early rather than just in time. Below roughly an 810px-wide viewport it gets tight, and the window is resizable, so a user who shrinks it far enough reintroduces an overrun near the right edge. Parked for the final review rather than fixed here: this is a heuristic tuned to a typical monitor, not a computed fit, and it should not be mistaken for one.
 
 - [ ] **Step 4: Verify by hand**
 
