@@ -41,8 +41,15 @@ function resolveLegTarget(args: {
   // calm, and a bug the cancel below only papers over. Deliberately not `legs.target`, which a
   // cancel has already moved to the point the pet froze at (§4.4).
   if (args.presence === "halted") return args.previousTarget;
-  // A drawn target, or home for the render before the hook has one.
-  if (args.presence === "roaming") return args.wander ?? HOME_POINT;
+  // A drawn target — or, for the render before `useWander`'s effect has drawn one, the target the
+  // pet was last sent to under a non-`halted` presence. That fallback is not a placeholder: it is
+  // the value `useLegs` is still armed for, so returning it commits **no leg**, while `HOME_POINT`
+  // arms a leg to the wrong place and spends §4.4's re-anchor on it — `useLegs` consumes `frozen`
+  // for the leg a new target arms, so the *drawn* target would then be measured from home while the
+  // pet stands where a cancel left it (wrong ground speed, possibly a wrong mirror, §5.2). The
+  // armed target leaves `frozen` in place, and the real leg measures from the point the pet froze
+  // at, which is §4.3's "resumes from wherever the pet is standing".
+  if (args.presence === "roaming") return args.wander ?? args.previousTarget;
   if (args.presence === "parked") {
     // Parked at the dock is home. Parked while following or pinned is the pointer, which must
     // still win there and is not a "home": `resolveLocomotion` stays live for exactly these two
@@ -271,7 +278,7 @@ export function Pet() {
   // wander is where it comes alive; the one reachable case now is a `⌃⌥D` return from the
   // far right, where `locomotionTarget` jumps home while the rig is still mid-transition,
   // mounting the panel on the right of a pet that is briefly still near the edge. The input is
-  // the one thing about this line Task 8 changes, to the leg's rendered position via
+  // the one thing about this line Task 7 changes, to the leg's rendered position via
   // `resolvePanelSide`.
   const panelOnLeft = locomotionTarget.x > 600;
 

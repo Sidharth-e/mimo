@@ -80,7 +80,8 @@ export function resolvePresence(input: PresenceInput): Presence {
  * - **row 5, `reducedMotion` (§7.4)**: the pet never walks, so no leg can be in flight at all.
  * - **row 7, the explicit gesture (§7.5)**: `⌃⌥D` is "come here now", so the pet has to *walk*
  *   home. Cancelling on that row freezes it where it stands, which is the gesture deleted — and
- *   that is the trap here, because row 7 is `parked` exactly as rows 3 and 4 are.
+ *   that is the trap here, because row 7 is `parked` exactly as rows 3 and 4 are. Its clause below
+ *   returns what the fall-through would; see the note on it before reading it as a check.
  *
  * Rows 8 and 9 answer `false` for the same reason as row 1: the away rule's exit run and the
  * wander own their own legs.
@@ -96,6 +97,11 @@ export function freezesLegOnLeave(input: PresenceInput): boolean {
   if (input.busy) return true;
   if (input.reducedMotion) return false;
   if (input.tone === "hot") return true;
+  // Row 7, the explicit gesture (§7.5) — `false`, like rows 8 and 9 below it, so this clause
+  // answers exactly what the fall-through would and **no test can pin it**. It is kept to *answer
+  // row 7 in the ladder* above those two rows, so a row later added below cannot take the hold's
+  // decision away (§7.5 needs the pet to walk home on `⌃⌥D`). Not load-bearing today: that reason
+  // is the only one for keeping it.
   if (
     input.explicitRequestMsAgo !== null &&
     input.explicitRequestMsAgo < EXPLICIT_HOLD_S * 1000

@@ -5,6 +5,7 @@ import {
   AWAY_AFTER_S, EDGE_SPLIT_X, EXPLICIT_HOLD_S, EXIT_SLACK_PX, MAX_LEG_MS, MIN_LEG_GRID,
   MIN_LEG_MS, PANEL_FLIP_X, PET_SPEED_PX_PER_S, WANDER_Y, exitPoint, exitSide, facingFor,
   freezesLegOnLeave, legDurationMs, resolvePanelSide, resolvePresence, safeBoxX, wanderTarget,
+  type PresenceInput,
 } from "./presence";
 
 const active = {                // the baseline every case varies one field of
@@ -104,7 +105,9 @@ describe("resolvePresence", () => {
 
 describe("freezesLegOnLeave", () => {
   // One case per row of §4's table, in the table's order. The baseline is row 8 (`aside`), so
-  // each case below varies exactly one field of it — except the last three, which are precedence.
+  // each case below varies exactly one field of it — except the three precedence cases, and the
+  // last two, which carry what a single-row case of this shape cannot (a guard the rows below
+  // also answer, and the invariant between this table's two walks).
 
   it("does not cancel for the latch: the exit run is that row's own gesture (§6.1)", () => {
     expect(freezesLegOnLeave({ ...active, cursorVisible: false })).toBe(false);
@@ -158,6 +161,47 @@ describe("freezesLegOnLeave", () => {
     // The case that tells "first match wins" from "any matching row cancels": row 5 sits above
     // row 6, and a reduced-motion pet never walks, so there is no leg for the hot row to end.
     expect(freezesLegOnLeave({ ...active, reducedMotion: true, tone: "hot" })).toBe(false);
+  });
+
+  it("pins the two guards whose own row case the rows below would answer anyway", () => {
+    // Rows 1 and 2 answer `false`, so their single-field cases above cannot see the guards: delete
+    // `!cursorVisible` and the latch still falls through to row 3's `docked` (false), delete the
+    // null-idle guard and it still reaches rows 8 and 9 (false). Each guard is observable only on
+    // an input whose *later* rows disagree with it, which is the point of these three.
+    expect(freezesLegOnLeave({ ...active, cursorVisible: false, mode: "following" })).toBe(false);
+    expect(freezesLegOnLeave({ ...active, idleSeconds: null, busy: true })).toBe(false);
+    expect(freezesLegOnLeave({ ...active, idleSeconds: null, tone: "hot" })).toBe(false);
+  });
+
+  it("never ends a leg for an input the policy still calls roaming", () => {
+    // The invariant between the two walks. `resolvePresence` answers a presence and this answers a
+    // transition, so they are deliberately two functions — and the only relationship between them
+    // that any edit must keep is this one: a leg is ended by an *arrival*, never by the state that
+    // is not an arrival. Both are pure over the same seven fields, so the invariant is checked
+    // over the whole field space rather than over examples: every combination the two can be
+    // handed, including the ones no single-row case reaches.
+    const inputs: PresenceInput[] = [];
+    for (const cursorVisible of [true, false])
+      for (const idleSeconds of [null, AWAY_AFTER_S - 1, AWAY_AFTER_S + 1])
+        for (const mode of ["docked", "following", "pinned"] as const)
+          for (const busy of [false, true])
+            for (const tone of ["ok", "hot"] as const)
+              for (const reducedMotion of [false, true])
+                for (const explicitRequestMsAgo of [null, 0, EXPLICIT_HOLD_S * 1000 + 1])
+                  inputs.push({
+                    cursorVisible, idleSeconds, mode, busy, tone, reducedMotion, explicitRequestMsAgo,
+                  });
+
+    // The table has to be worth walking: 2 × 3 × 3 × 2 × 2 × 2 × 3 = 432 inputs, holding both
+    // answers. A typo in a range would otherwise turn the assertion below into a check of nothing.
+    expect(inputs.length).toBe(432);
+    expect(inputs.some((input) => freezesLegOnLeave(input))).toBe(true);
+    expect(inputs.some((input) => !freezesLegOnLeave(input))).toBe(true);
+
+    // The offenders rather than a bare loop, so a failure prints the input that broke the pair.
+    expect(
+      inputs.filter((input) => freezesLegOnLeave(input) && resolvePresence(input) === "roaming"),
+    ).toEqual([]);
   });
 });
 
