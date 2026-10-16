@@ -740,6 +740,7 @@ Where the pet should be and which way it faces, as a pure function over the exis
 - Consumes: `GridPoint` from `src/lib/schemas.ts`; `HOME_POINT` and `CursorMode` from `src/features/assistant/store.ts`.
 - Produces:
   - `TRAVEL_EPSILON = 4` (grid units; below this Euclidean distance to the previous target the pet is considered arrived — see the note on vertical travel below)
+  - `GRID_MAX = 1000` (the grid's upper bound per axis, from the Global Constraints)
   - `clampPoint(point: GridPoint): GridPoint`
   - `type Locomotion = { target: GridPoint; travelling: boolean; facesLeft: boolean }`
   - `resolveLocomotion(args: { mode: CursorMode; pointer: GridPoint | null; liveCursor: GridPoint | null; previous: GridPoint | null; home?: GridPoint }): Locomotion`
