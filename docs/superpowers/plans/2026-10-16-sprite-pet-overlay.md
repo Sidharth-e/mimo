@@ -519,7 +519,7 @@ The MIT sheet is the only asset that is both permissively licensed and gaze-capa
 
 **Interfaces:**
 - Consumes: `PetManifest` shape from Task 1.
-- Produces: a bundled pet asset other tasks import. Task 6 imports it as
+- Produces: a bundled pet asset other tasks import. Task 8 imports it as
   `import petJson from "../../assets/pets/mimo/pet.json"` and
   `import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp"`.
 
@@ -1564,8 +1564,10 @@ Spec §8.1. Two HUD surfaces can disagree, and the small always-on-top panel sit
 
 - [ ] **Step 1: Remove the window from config and capability**
 
-In `src-tauri/tauri.conf.json`, delete the entire `overlay` window object from `app.windows` (the 340×156 entry at `32,32`).
-In `src-tauri/capabilities/default.json`, change `"windows": ["overlay", "assistant"]` to `"windows": ["assistant"]`.
+In `src-tauri/tauri.conf.json`, delete the entire `overlay` window object from `app.windows` (the 340×156 entry at `32,32` — it is the first entry in the array).
+In `src-tauri/capabilities/default.json`, change `"windows": ["overlay", "assistant"]` to `"windows": ["assistant"]`, **and change the `description` on line 4** from `"Capability for the overlay window"` to `"Capability for the assistant window"`. Left alone it becomes a false statement, in the one file whose entire purpose is naming which windows a capability applies to.
+
+Leave the permission list alone, `core:window:allow-start-dragging` included. It does become unused once Task 10 drops `Hud.tsx`'s drag affordance — verified: the only `startDragging` call sites are `Hud.tsx:17,19` and there is no `data-tauri-drag-region` anywhere in `src/` — but removing it is not this task's change and would arrive in review as unrequested scope. Noted for the final review instead.
 
 - [ ] **Step 2: Remove it from Rust**
 
@@ -1601,12 +1603,14 @@ Remove the now-unused `getCurrentWindow` and `ASSISTANT_LABEL` imports from this
 
 Run: `pnpm test` — Expected: PASS.
 Run: `pnpm build` — Expected: `tsc` reports no unused-import or missing-symbol errors.
+Run: `cargo check --manifest-path src-tauri/Cargo.toml` — Expected: no errors and no warnings. This is this task's real automated evidence, and the Execution Notes promise it here for a reason: Task 11 is the only task that touches Rust, and its failure mode is a compile error or a startup panic — neither of which `pnpm test` or `tsc` can see. Deleting `OVERLAY_LABEL` while leaving a use behind, or leaving the `expect` on a window that no longer exists, fails here instead of in a GUI nobody is watching.
 Run: `pnpm tauri dev`.
 Expected:
 - The app launches with **no panic** — in particular no `the 'overlay' window is declared in tauri.conf.json` panic, which is what a half-finished removal produces.
 - The pet idles at bottom-centre with the panel beside it.
 - Stats still update once a second (the `useSystemStats` poll is unchanged).
 - `⌃⌥P` / `⌃⌥F` / `⌃⌥D` / `⌃⌥H` all still work, and `Alt+Space` opens the assistant bar.
+- `⌃⌥H` hides the pet **and the panel together**, and pressing it again brings both back. Ruling: this is deliberate, and it is a change from today, where the overlay window's HUD stayed on screen while `⌃⌥H` hid only the pointer triangle. Once this task retires the overlay window the panel exists only inside the pet's rig, so there is no second stats surface left to stay behind — and one surface with one gate (`Pet`'s `cursorVisible` early return, Task 8) is what keeps visibility from needing a second rule kept in sync. The spec left the adjacent question open (design doc §"open questions": "whether the pet hides when the assistant window is hidden"), so the behaviour is stated here as verified rather than left to be discovered. Confirm both come back, and that `Alt+Space` — which forces `cursorVisible` true in `store.ts` — also brings the panel back rather than leaving it stranded.
 - Clicking through to the app underneath still works.
 
 - [ ] **Step 5: Commit**
