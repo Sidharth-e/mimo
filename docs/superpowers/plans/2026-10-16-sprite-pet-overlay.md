@@ -61,13 +61,14 @@ mimo has no test runner; the manifest loader is the first thing worth testing, s
 - Produces:
   - `type PetAnimation = { row: number; frames: number; loopMs: number; iterations?: number }`
   - `type PetManifest = { id: string; displayName: string; spritesheet: string; frameWidth: number; frameHeight: number; columns: number; rows?: number; animations: Record<string, PetAnimation> }`
-  - `parsePetManifest(json: unknown): PetManifest` — throws `ZodError` on a malformed manifest, and on an animation that runs past a declared `rows`
+  - `parsePetManifest(json: unknown): PetManifest` — throws `ZodError` on a malformed manifest, on an animation that runs past a declared `rows`, and on a pet that does not declare `idle`
   - `animationAt(pet: PetManifest, name: string): PetAnimation | null` — `null` when absent, so callers fall back
   - `frameOffset(pet: PetManifest, animation: PetAnimation, index: number): { row: number; column: number }` — row-major, wrapping into the row below
-  - `IDLE_FALLBACK = "idle"`
+  - `IDLE_FALLBACK = "idle"` — and `parsePetManifest` guarantees it resolves, so `animationAt(pet, IDLE_FALLBACK)` is never `null` for a parsed pet
 
-Two notes on the shape, both ruled in the execution ledger:
+Three notes on the shape, all ruled in the execution ledger:
 
+- **`idle` is required, because `IDLE_FALLBACK` is the name every unknown animation resolves to.** The fallback exists so a pet that does not declare the animation a caller asked for still animates; if the pet does not declare `idle` either, that fallback is itself a miss and the sprite renders a class with no rule — frozen on one cell, silently, since a frozen frame is a valid frame. The check is independent of `rows` and runs whether or not the sheet height is declared. It is also the check an author swapping in original art most needs, because the failure is otherwise invisible.
 - **`rows` is optional, and it is what makes Review Focus 1 detectable.** The manifest already declares every other piece of geometry; the sheet's *height* was the one it did not, and it is the fact that decides whether a hand-authored `row` points at real art. Declared, an animation running past the last row fails loudly at parse. Absent, the manifest keeps the spec's own documented shape (§8.2) and no check runs — so the bundled `pet.json` declares it (Task 3) and a hand-authored pet inherits it by copying that file.
 - **`loopMs` accepts `0`** (spec §8.2's gaze entry): `0` means "not clock-driven — the frame is chosen externally", not "invalid". The generator's `loopMs === 0` branch is Task 2's.
 
@@ -146,6 +147,18 @@ describe("parsePetManifest", () => {
     expect(() => parsePetManifest(bad)).toThrow(ZodError);
   });
 
+  it("rejects a pet that does not declare idle, the fallback name", () => {
+    // `IDLE_FALLBACK` is what every undeclared animation name resolves to, so a pet without
+    // `idle` has no reachable steady state — and the failure is silent, because the sprite
+    // would freeze on one valid-looking cell with no animation ever applied. The check runs
+    // whether or not `rows` is declared.
+    const bad = { ...v2, animations: { greet: { row: 3, frames: 4, loopMs: 700 } } };
+    expect(() => parsePetManifest(bad)).toThrow(ZodError);
+    const badWithoutRows = { ...bad } as Record<string, unknown>;
+    delete badWithoutRows.rows;
+    expect(() => parsePetManifest(badWithoutRows)).toThrow(ZodError);
+  });
+
   it("accepts that same animation when no row count is declared", () => {
     const withoutRows = { ...v2 } as Record<string, unknown>;
     delete withoutRows.rows;
@@ -220,6 +233,20 @@ export const petManifestSchema = z
     animations: z.record(z.string(), petAnimationSchema),
   })
   .superRefine((pet, ctx) => {
+    // `IDLE_FALLBACK` is what every animation name a pet does not declare resolves to, so a
+    // pet without `idle` has no reachable steady state: `animationAt(pet, IDLE_FALLBACK)`
+    // returns null, `PetSprite` then renders its fallback class anyway, and the sprite
+    // freezes on a single cell with no animation ever applied — silently, because a frozen
+    // frame is a valid frame. Requiring the key here is what makes the fallback's guarantee
+    // real, and it is the check an author swapping in original art most needs.
+    if (pet.animations.idle === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["animations", "idle"],
+        message: "every pet must declare `idle`, the fallback for unknown animation names",
+      });
+    }
+
     // Only checkable when the sheet's height is declared; an undeclared height is the
     // spec's own manifest shape (spec §8.2) and must keep parsing.
     if (pet.rows === undefined) return;
@@ -258,7 +285,7 @@ export function frameOffset(
 }
 ```
 
-Two details worth stating: the row check reuses `frameOffset` rather than re-deriving the last row with its own arithmetic, so the validator and the renderer cannot disagree about where an animation ends; and `superRefine` sits on the object rather than on `petAnimationSchema` because only the parent knows `columns` and `rows`.
+Three details worth stating: the row check reuses `frameOffset` rather than re-deriving the last row with its own arithmetic, so the validator and the renderer cannot disagree about where an animation ends; `superRefine` sits on the object rather than on `petAnimationSchema` because only the parent knows `columns` and `rows`; and the `idle` check sits *above* the `rows === undefined` early return, because a pet that declares no sheet height must still be rejected for having no fallback name — the two checks are independent, and folding the second behind the first would silently exempt the spec's own v1 manifest shape.
 
 - [ ] **Step 5: Run the test to verify it passes**
 
@@ -293,8 +320,12 @@ Turns a manifest into CSS. This is the only place that knows what a sprite sheet
 **The two things the implementer cannot derive** (spec §8.3), stated here so they are not guessed:
 
 - **Scaling needs no sheet height.** `background-size: calc(<columns × frameWidth>px * var(--pet-scale)) auto` — `auto` derives the height from the image's own aspect ratio, so the manifest never has to declare how many rows the sheet has. Positions use the same factor: `calc(-<frameWidth>px * var(--pet-scale) * <column>)`.
-- **Stepping needs `step-end`, not `steps(N)`.** Emit `frames` keyframe selectors at `i/frames × 100%` for `i = 0 … frames-1`, and give the animation `animation-timing-function: step-end`. Each interval then holds the frame that opened it, and the final keyframe's value fills forward to `100%` — which is the closing hold the last frame needs. `steps(N)` on evenly spaced keyframes would hold each frame for the *next* interval instead and drop the last frame entirely.
-- **A finite animation needs `forwards`, and this is not a nicety.** `step-end` governs what happens *during* each interval; `animation-fill-mode` governs what happens *after the animation ends*, and the `animation` shorthand resets it to `none` unless you say otherwise. With `none` the element reverts to the un-animated `background-position` — and since nothing in this sheet sets `background-position` outside a keyframe, that is its initial value, `0% 0%`, i.e. cell (row 0, column 0). For `slump` that cell is the `idle` row's first frame, so a finite slump **ends by standing the pet up** and leaving it there: the class never changes while the tone holds, and a finished animation does not restart. `forwards` keeps the last keyframe, which is the pose the design actually wants. Infinite loops never finish, so the finite branch is the only one that takes a fill — and keeping it off the infinite branch leaves `pet-anim-idle`'s emitted string exactly as it was.
+- **Stepping needs `step-end`, not `steps(N)`.** Emit `frames` keyframe selectors at `i/frames × 100%` for `i = 0 … frames-1`, and give the animation `animation-timing-function: step-end`. Each interval then holds the frame that opened it, so the final keyframe's value fills forward to the end of the animation — which is the closing hold the last frame needs *while the animation runs*. `steps(N)` on evenly spaced keyframes would hold each frame for the *next* interval instead and drop the last frame entirely.
+- **Every animated class rule states where the sprite rests, and this is not a nicety.** Give each animated `pet-anim-*` rule a static `background-position` set to that animation's **last** frame, alongside its `animation` shorthand. That property is what the element shows whenever the animation is not driving it, which happens on both branches:
+  - A **finite** animation (`greet`, `alert`, `slump`) ends. `animation-fill-mode` governs what happens then, and the `animation` shorthand resets it to `none`. With `none` the element reverts to `background-position`'s *cascaded* value — so if the rule sets none, that is the initial `0% 0%`, cell (row 0, column 0), i.e. the `idle` row's first frame: a finished slump **stands the pet up** and leaves it there, because the class never changes while the tone holds and a finished animation does not restart. `animation-fill-mode: forwards` does **not** repair this on its own, and that is the trap: with no explicit `100%` keyframe the UA *synthesizes* `to` from that same cascaded value, so `forwards` holds exactly what `none` reverts to — a behaviourally inert change. Setting the value in the rule fixes the hold *and* becomes the synthesized `to`.
+  - An **infinite** animation crosses `100%` once per lap, and the synthesized `to` is what it shows at that instant before restarting at `0%`. Left unset that is cell (0,0), so a `runRight` pet flashes the `idle` row's first frame once per lap; set to the last frame, the value at `100%` stays in the animation's own rows and the boundary is invisible.
+  
+  One consequence is a rule about the *art*, not the code, so state it plainly: **a finite animation holds its last frame, so its row must end on the pose the design wants held.** The prototype sheet's slump row is a slump-*and-recover* arc whose last frame is upright again, so the manifest declares `slump` over its first five frames — ending on the deepest slump — rather than all eight; see Task 3. Anyone swapping in original art must either end the row on the held pose or trim `frames` to it.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -354,6 +385,9 @@ describe("one keyframes block per animation", () => {
     // 1/N of every loop.
     expect(css).toContain("@keyframes pet-anim-idle {\n  0% { background-position: ");
     expect(css).toContain("\n  83.3333% { background-position: ");
+    // No branch emits an explicit 100% keyframe, deliberately — see "the resting frame"
+    // below. The end-of-animation value is meant to come from the class rule's static
+    // `background-position`, and a `100% {}` here would silently take that job back.
     expect(css).not.toContain("100% {");
   });
 
@@ -377,14 +411,40 @@ describe("one keyframes block per animation", () => {
 
 describe("iteration counts", () => {
   it("loops forever when iterations is absent", () => {
+    // Anchored on the line ending. A bare `toContain("… step-end infinite")` is satisfied
+    // by a prefix, so it would not notice trailing tokens appended to the shorthand — and
+    // `animation` *is* a shorthand, so any trailing token silently changes the animation.
     expect(css).toContain(
-      "animation: pet-anim-idle calc(5500ms * var(--pet-slowdown, 1)) step-end infinite",
+      "animation: pet-anim-idle calc(5500ms * var(--pet-slowdown, 1)) step-end infinite;\n}",
     );
   });
 
   it("honours a declared iteration count", () => {
     expect(css).toContain(
-      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2 forwards",
+      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2;\n}",
+    );
+  });
+});
+
+describe("the resting frame", () => {
+  it("rests an infinite animation in its own rows, not on cell (0,0)", () => {
+    // `gaze` is 16 frames of row 9, so its last frame is index 15: row 9 + floor(15/8) =
+    // row 10, column 15 % 8 = 7. The load-bearing term is the *y* one — this value is what
+    // the UA synthesizes as `to`, so it is what a lap shows at the instant it crosses 100%.
+    // Unset, it is cell (0,0): the idle row's first frame, flashed once per lap.
+    expect(css).toContain(
+      ".pet-anim-gaze {\n  background-position: calc(-192px * var(--pet-scale) * 7) calc(-208px * var(--pet-scale) * 10);",
+    );
+  });
+
+  it("rests a finite animation on its last frame, so the hold is the pose it ended on", () => {
+    // `greet` is 4 frames of row 3, so its last frame is (3, 3). Anchored on the rule
+    // opening, because the identical position string also appears inside greet's own
+    // `@keyframes` block and a bare `toContain` cannot tell the two apart — this has to
+    // prove the value sits on the *class rule*, which is what the element cascades to once
+    // the animation ends.
+    expect(css).toContain(
+      ".pet-anim-greet {\n  background-position: calc(-192px * var(--pet-scale) * 3) calc(-208px * var(--pet-scale) * 3);",
     );
   });
 });
@@ -475,19 +535,30 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
     ).join("\n");
 
-    // A *finite* animation must hold its last keyframe, so the finite branch carries
-    // `forwards`. Without it the shorthand resets `animation-fill-mode` to `none`, and when
-    // the animation ends the element reverts to `background-position`'s initial value,
-    // `0% 0%` — cell (row 0, column 0), which is the `idle` row's *first frame*. Nothing
-    // else in the sheet sets `background-position`, so the revert is to that cell and not to
-    // any pose. The hot-machine slump (§10.4) is where it shows: `slump` is finite, the class
-    // does not change while the tone holds, and a finished animation does not restart — so
-    // the pet would *stand up*, motionless, instead of slumping where it is. Infinite loops
-    // never finish, so they take no fill and their emitted string is unchanged.
-    const fill = animation.iterations === undefined ? "" : " forwards";
+    // Every animated class rule states where the sprite *rests*: a static
+    // `background-position` set to the animation's last frame. This is the same mechanism the
+    // clockless branch above already uses, and it is load-bearing twice over.
+    // (1) A finite animation ends, and the `animation` shorthand has reset
+    // `animation-fill-mode` to `none`, so the element reverts to `background-position`'s
+    // cascaded value. If this rule set none, that value is the initial `0% 0%` — cell
+    // (row 0, column 0), the `idle` row's first frame — so a finished slump would *stand the
+    // pet up*, motionless, and never restart, because the class does not change while the tone
+    // holds. `animation-fill-mode: forwards` does NOT fix this by itself: with no explicit 100%
+    // keyframe the UA synthesizes `to` from that same cascaded value, so `forwards` would hold
+    // exactly what `none` reverts to. Setting the value here is what makes the hold correct,
+    // and the synthesized `to` then agrees with it instead of with cell (0,0).
+    // (2) That synthesized `to` is also what an *infinite* loop shows at the instant it crosses
+    // 100% before restarting at 0%. Unset it is cell (0,0), so a `runRight` pet would flash the
+    // `idle` row's first frame once per lap; set to the last frame, the value at 100% stays in
+    // the animation's own rows and the boundary is invisible.
+    // So a finite animation only holds the pose the design wants if its *last* frame is that
+    // pose — which is why the manifest declares `slump` over its first five frames, ending on
+    // the deepest slump, rather than the full arc that recovers to upright (see Task 3).
+    const rest = position(pet, animation, animation.frames - 1);
 
     rules.push(`.${animationClassName(name)} {
-  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"}${fill};
+  background-position: ${rest};
+  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"};
 }
 
 @keyframes ${animationClassName(name)} {
@@ -588,7 +659,7 @@ Create `src/assets/pets/mimo/pet.json` (values from spec §8.2):
     "runLeft": { "row": 2, "frames": 8, "loopMs": 1060 },
     "greet": { "row": 3, "frames": 4, "loopMs": 700, "iterations": 2 },
     "alert": { "row": 4, "frames": 5, "loopMs": 840, "iterations": 2 },
-    "slump": { "row": 5, "frames": 8, "loopMs": 1220, "iterations": 2 },
+    "slump": { "row": 5, "frames": 5, "loopMs": 1220, "iterations": 2 },
     "waiting": { "row": 6, "frames": 6, "loopMs": 1100 },
     "working": { "row": 7, "frames": 6, "loopMs": 820 },
     "thinking": { "row": 8, "frames": 6, "loopMs": 1030 },
@@ -596,6 +667,8 @@ Create `src/assets/pets/mimo/pet.json` (values from spec §8.2):
   }
 }
 ```
+
+**Why `slump` declares five frames, not the row's eight.** The prototype sheet's row 5 is a slump-*and-recover* arc: frames 0–1 upright, 2–3 lowering as the head bows, 4 the deepest slump, 5–6 rising, 7 upright again. It was drawn as an entrance, so its last frame is the pose it *started* from. But §10.4 makes the hot-machine slump a **steady state** — the pet slumps *where it is* and stays there — and a finite animation holds its last frame (Task 2). Over the full row that hold is upright, i.e. the pet visibly stands back up and freezes, which is exactly the failure Task 8's Step 6 tells the human to report. Trimming to five frames ends the animation on frame 4, the deepest slump, and needs no new machinery: `frames` is already how the manifest describes a row. The general rule this is an instance of is in Task 2 — a finite animation's row must end on the pose to be held — and it is worth carrying into the original art, where it is cheaper to draw the row that way than to trim it later.
 
 Create `src/assets/pets/mimo/README.md` recording provenance: the sheet is
 `default-pet-spritesheet.webp` from `OpenPetsHQ/openpets` at revision
@@ -941,7 +1014,7 @@ The priority ladder from spec §10.2 as a pure function, with edge-triggered one
 
 `"run"` is returned for a travelling pet; the caller maps it to `runLeft`/`runRight` using `facesLeft` from Task 5, because direction is locomotion's business, not the ladder's.
 
-**Why `suppress` exists** (spec §10.3 — do not drop it): a one-shot is a CSS animation with a finite `iteration-count`, so when it finishes the element holds the *last keyframe* and stops. Nothing about `talking` or a warn edge clears on its own — `talking` stays true for `TALK_TEST_DURATION_MS` (3000ms) while `greet` only runs 1400ms — so without `suppress` the pet would freeze mid-reaction and hold that pose for the rest of the trigger. `suppress` is the name of a one-shot that has already played; the ladder skips it and falls through to the rung below. The caller owns the name because only it sees `animationend`.
+**Why `suppress` exists** (spec §10.3 — do not drop it): a one-shot is a CSS animation with a finite `iteration-count`, so when it finishes the element holds the pose its class rule rests on (Task 2 — the class rule's own `background-position`, set to the animation's last frame) and stops. Nothing about `talking` or a warn edge clears on its own — `talking` stays true for `TALK_TEST_DURATION_MS` (3000ms) while `greet` only runs 1400ms — so without `suppress` the pet would freeze mid-reaction and hold that pose for the rest of the trigger. `suppress` is the name of a one-shot that has already played; the ladder skips it and falls through to the rung below. The caller owns the name because only it sees `animationend`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1417,8 +1490,12 @@ export function PetSprite({
   flip: boolean;
   onAnimationEnd?: () => void;
 }) {
-  // A pet that does not declare the chosen animation idles instead of rendering an
-  // empty background. `animationAt` is the boundary.
+  // A pet that does not declare the chosen animation idles instead of rendering an empty
+  // background. `animationAt` is the boundary — and the fallback is *guaranteed* to resolve,
+  // rather than merely likely to: `petManifestSchema` rejects a pet that does not declare
+  // `idle` (Task 1), so `IDLE_FALLBACK` is never itself a miss. Without that schema check
+  // this line would hand `animationClassName` a name the stylesheet has no rule for, and the
+  // sprite would freeze on a single valid-looking cell with no animation applied.
   const resolved = animationAt(pet, animation) ? animation : IDLE_FALLBACK;
 
   return (
@@ -1641,9 +1718,14 @@ Then check spec §10.2's pose table, which becomes visible for the first time in
 - **`waiting`** (row 6): trigger an important action so the confirmation dialog appears. The pet waits rather than idling.
 - **`error`** (row 5) **via the stop path**: while a computer-controlling action is running, press `⌃⌥S`. The pet must show the error pose rather than sitting in `working`. This is the check that §10.2 row 5's second half works — "the run errored **or was stopped**" — and the stop path has no other signal, since `stopComputerControl` writes only a bubble.
 
-The two mood poses need an actually-warm machine rather than a keypress, so check them only if this one is hot: `slump` (row 5, the hot steady state) should play its two iterations and then **hold a slumped pose** — and a hot machine should `alert` once on first sight and then not re-alert while it stays hot.
+The two mood poses need an actually-warm machine rather than a keypress, so check them only if this one is hot: `slump` (row 5, the hot steady state) should play its two iterations and then **hold its deepest slumped pose** — and a hot machine should `alert` once on first sight and then not re-alert while it stays hot.
 
-That hold is the one place where a *finished* animation's behaviour is visible, so state the expectation precisely rather than as "it stops": the pet must hold its **slumped** frame. An `animation` shorthand without `animation-fill-mode` resets the property to `none`, and when a finite animation ends with `none` the element reverts to `background-position`'s initial value, `0% 0%` — which is cell (row 0, column 0), the `idle` row's first frame. So the failure looks like the pet *standing up* and freezing, not like a missing animation: it is a valid frame, and it never restarts because the class never changes. If you see that, the `forwards` in `petStylesheet`'s finite branch is missing. An earlier draft of this step asserted the pet "holds its final pose" without naming which pose, which is exactly the ambiguity that hid this — hence the wording above.
+That hold is the one place where a *finished* animation's behaviour is visible, so state the expectation precisely rather than as "it stops": the pet must hold its **deepest** slumped frame — head bowed, body low — for as long as the machine stays hot. Two independent things produce the same failure, so check both:
+
+- **The class rule rests nowhere.** An `animation` shorthand resets `animation-fill-mode` to `none`, and with `none` a finished animation reverts the element to `background-position`'s *cascaded* value. If `slump`'s class rule sets no `background-position`, that value is the initial `0% 0%` — cell (row 0, column 0), the `idle` row's first frame. So the pet **stands up** and freezes: a valid frame, not a blank box, and it never restarts because the class never changes while the tone holds. Adding `animation-fill-mode: forwards` does **not** repair this on its own — with no explicit 100% keyframe the UA synthesizes `to` from that same cascaded value, so the hold becomes a behaviourally inert no-op. The fix is the static `background-position` on the rule, set to the animation's last frame (Task 2).
+- **The row does not end on the slump.** Row 5 is a slump-*and-recover* arc, so if `slump` declares all eight frames the hold is frame 7 — upright again — and the pet plays the full arc and then freezes **sitting up**. Same visible symptom, different cause; the fix is the manifest's `frames: 5` (Task 3).
+
+An earlier draft of this step asserted the pet "holds its final pose" without naming *which* pose, and diagnosed the failure as a missing `forwards`. Those two ambiguities are what hid this defect through three fix rounds — hence asking specifically for the **deepest** slumped pose and naming both causes.
 
 Finally, verify reduced motion: System Settings → Accessibility → Display → **Reduce motion** on. Expected: the pet keeps idling (it is the one element carved out of the global kill rule) but **stays at home** — `⌃⌥F` and `⌃⌥P` no longer move it. Turn it back off.
 
