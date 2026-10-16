@@ -1,0 +1,527 @@
+# Pet Presence, Wander and Bubble Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Make the sprite pet roam while the user is away, get out of the way (and vanish off the nearest edge) while the user is working, run off the edge and stay gone when `⌃⌥H` latches it hidden, and carry a speech bubble that never covers its face.
+
+**Architecture:** One pure module decides *where* the pet should be (`presence.ts`: a ranked policy, target generation, leg durations, the panel's side), and thin hooks turn that into motion: `useLegs` (a walk is a *leg* with a duration, not a render flag), `useWander` (dwell between legs), `usePetVisibility` (the exit/entrance phase machine), `useInputIdle` (a 1Hz poll of a new Rust command). All motion stays CSS transitions on the existing rig — the native window never moves, and the pet leaves the window by walking to an out-of-range target with the rig's clamp lifted, which is why the exit needs no second animation system. Assistant activity, the reduced-motion preference and a hot machine each override the away rule; the ladder in `state.ts` still decides *what the pet plays*, presence decides *where it is*.
+
+**Tech Stack:** Tauri 2, React 19, TypeScript, zustand, TanStack Query, Tailwind v4, Vitest (node environment), Rust (`enigo`/`sysinfo` already present; the idle call needs no new dependency on macOS and two feature flags on Windows).
+
+**Spec:** `docs/superpowers/specs/2026-10-17-pet-presence-and-wander-design.md` (the increment) and `docs/superpowers/specs/2026-10-16-sprite-pet-overlay-design.md` (the base spec it extends; §8.3, §9, §10.4, §10.5 and §11 phase 5 are load-bearing here).
+
+**Scope:** the whole increment. Nothing here revisits phases 1–3 except where this plan must change what they built: `resolveLocomotion`'s `travelling`/`facesLeft` outputs (Task 4) and the bubble's render site (Task 7).
+
+## Global Constraints
+
+- **No new frontend dependency.** No animation library, no idle library. The idle signal is one command in the existing Rust crate (spec §4.2).
+- **`pnpm` is the authoritative installer.** `pnpm test`, `pnpm exec tsc --noEmit`, `cargo check`. Never `npm install` — it writes an npm-flavoured `node_modules` beside pnpm's.
+- **No task runs the app.** `pnpm tauri dev` compiles Rust, opens a GUI window and blocks, and no reviewer can judge whether a pet *looks* right. Automated evidence per task is `pnpm test` + `pnpm exec tsc --noEmit`; Task 3 adds `cargo check`. Every "a human should verify" step is copied verbatim into the checklist Task 8 writes.
+- **`prefers-reduced-motion`:** the pet keeps animating (`globals.css:122` exempts `.pet-sprite`) but **never walks** — no legs, no wander, no exit run; it jumps (§7.4).
+- **The latch has exactly one owner:** `cursorVisible` in the assistant store. The automatic away behaviour must never write it (spec §6.2).
+- **One speed, not one duration:** `PET_SPEED_PX_PER_S = 320`, floors and ceilings `MIN_LEG_MS = 120` / `MAX_LEG_MS = 4000` (spec §5.2).
+- **Values fixed by the spec, not to be re-chosen:** `AWAY_AFTER_S = 15`, `EXPLICIT_HOLD_S = 10`, `IDLE_POLL_MS = 1000`, `PANEL_FLIP_X = 600`, `WANDER_Y = {min: 300, max: 980}`, `MIN_LEG_GRID = 150`, `DWELL_MIN_MS = 2000`, `DWELL_MAX_MS = 6000`, `EDGE_SPLIT_X = 500`.
+- **Grid coordinates** are `0–1000` per axis. The exit/entrance legs are the **only** coordinates allowed outside that range (spec §6.2).
+- **`window.innerWidth` is read at the moment a leg or target is computed**, not passed down as a prop. The window is sized to the primary monitor and `resizable: false`, so it is stable; a resize is picked up by the next leg.
+- **Primary monitor only** (base spec §8.1). Art, licensing and the manifest are untouched.
+- **No new hotkey.** `⌃⌥H` stays the control; there is no UI surface to add one to (spec §1).
+- **Commits:** one per task, at the end, in the task's final step.
+
+## Review Focus
+
+Five input classes the spec implies but no task's tests would otherwise cover. Each line names the behaviour a reasonable person expects; the test that pins it is in the task named.
+
+1. **A window narrower than the pet** — `window.innerWidth` below `PET_WIDTH` (or a future `PET_SCALE` that makes it so). The safe box inverts (min > max), and a wander target drawn from it must still be a usable in-range point, never a `NaN` in a CSS custom property or a target the clamp cannot resolve. *(test: Task 1, `safeBoxX`)*
+2. **An idle reading that is unknown rather than zero** — no OS implementation, or the first second after launch before the query resolves. Unknown must park the pet; reading it as "away" roams the pet around a working user, which is the spec's anti-goal number one. *(test: Task 1, `resolvePresence`; the hook half — `undefined` → `null` — is types plus checklist item 3, because hooks are unverifiable in this suite)*
+3. **An explicit gesture arriving while the assistant is busy or the pet is latched off** — the hold row must not resurrect a latched-hidden pet, and must not be reordered by a later refactor. *(test: Task 1, `resolvePresence`)*
+4. **A cancel mid-leg** — the tone goes hot, or a confirmation arrives, while the pet is walking. It must stop where it stands rather than keep gliding with a pose on, and the *next* leg must start from the truth. `measure()` returning `null` (unmounted, or no layout) must not throw or write a `NaN`. *(test: Task 1 pins the direction decision that survives a cancel, `facingFor`; the freeze itself is a DOM read and a timer — Task 4 states plainly that it has no automated test, and checklist item 9 exercises it)*
+5. **A leg shorter than the floor** — a pointer sample two grid units from the last one, or a wander target that lands on the pet. It must not produce a zero-duration transition (a snap) or a division by zero, and it must not flip the mirror. *(test: Task 1, `legDurationMs` and `facingFor`)*
+
+---
+
+### Task 1: `presence.ts` — the policy, pure and tested
+
+The whole decision surface of this increment, with no React and no DOM, so `pnpm test` can cover it. Every other task consumes these names.
+
+**Files:**
+- Create: `src/features/pet/presence.ts`
+- Test: `src/features/pet/presence.test.ts`
+
+**Interfaces:**
+- Consumes: `GridPoint` from `../../lib/schemas`; `Tone` from `../hud/tone`; `CursorMode` from `../assistant/store`; `GRID_MAX`, `TRAVEL_EPSILON` from `./locomotion`.
+- Produces (all exported from `presence.ts`):
+  - `type Presence = "hidden" | "parked" | "halted" | "aside" | "roaming"`
+  - `type Side = "left" | "right"`
+  - `type PresenceInput = { cursorVisible: boolean; mode: CursorMode; busy: boolean; tone: Tone; reducedMotion: boolean; idleSeconds: number | null; explicitRequestMsAgo: number | null }`
+  - `resolvePresence(input: PresenceInput): Presence`
+  - `exitSide(x: number): Side`
+  - `safeBoxX(windowWidth: number, halfWidthPx: number): { min: number; max: number }`
+  - `wanderTarget(from: GridPoint, args: { windowWidth: number; halfWidthPx: number; random: () => number }): GridPoint`
+  - `exitPoint(side: Side, from: GridPoint, args: { windowWidth: number; halfWidthPx: number }): GridPoint`
+  - `legDurationMs(from: GridPoint, to: GridPoint, windowWidth: number): number`
+  - `facingFor(from: GridPoint, to: GridPoint, previous: boolean): boolean`
+  - `resolvePanelSide(renderedX: number, travelling: boolean, previousSide: boolean): boolean`
+  - constants: `AWAY_AFTER_S`, `EXPLICIT_HOLD_S`, `IDLE_POLL_MS`, `PET_SPEED_PX_PER_S`, `MIN_LEG_MS`, `MAX_LEG_MS`, `PANEL_FLIP_X`, `WANDER_Y`, `MIN_LEG_GRID`, `DWELL_MIN_MS`, `DWELL_MAX_MS`, `EDGE_SPLIT_X`, `EXIT_SLACK_PX = 24`
+
+- [ ] **Step 1: Write the failing test**
+
+`src/features/pet/presence.test.ts`, in the existing suite's style (`describe`/`it`/`expect`, one behaviour per `it`). The exact rows, thresholds and constants are the spec's §4 table and §7 — do not invent values.
+
+```ts
+import { describe, expect, it } from "vitest";
+import { GRID_MAX, TRAVEL_EPSILON } from "./locomotion";
+import { HOME_POINT } from "../assistant/store";
+import {
+  AWAY_AFTER_S, EXPLICIT_HOLD_S, EXIT_SLACK_PX, MAX_LEG_MS, MIN_LEG_GRID,
+  MIN_LEG_MS, PANEL_FLIP_X, PET_SPEED_PX_PER_S, WANDER_Y, exitPoint, exitSide, facingFor,
+  legDurationMs, resolvePanelSide, resolvePresence, safeBoxX, wanderTarget,
+} from "./presence";
+
+const active = {                // the baseline every case varies one field of
+  cursorVisible: true, mode: "docked" as const, busy: false, tone: "ok" as const,
+  reducedMotion: false, idleSeconds: 0, explicitRequestMsAgo: null,
+};
+
+describe("resolvePresence", () => { /* one `it` per row of the spec's §4 table */ });
+describe("exitSide", () => { /* EDGE_SPLIT_X */ });
+describe("safeBoxX", () => { /* incl. a window narrower than the pet */ });
+describe("wanderTarget", () => { /* box bounds, y band, MIN_LEG_GRID, injected random */ });
+describe("exitPoint", () => { /* fully outside 0..GRID_MAX */ });
+describe("legDurationMs", () => { /* proportional, floors, ceilings, zero distance */ });
+describe("facingFor", () => { /* dead band */ });
+describe("resolvePanelSide", () => { /* holds while travelling */ });
+```
+
+Assertions to include, exactly:
+
+- `resolvePresence` — one case per row of the §4 table, plus:
+  - latched off wins over everything: `resolvePresence({ ...active, cursorVisible: false, busy: true, tone: "hot", idleSeconds: 999 })` is `"hidden"`.
+  - **unknown is not away** (`Review Focus 2`): `{ ...active, idleSeconds: null }` is `"parked"`, and `{ ...active, idleSeconds: null, idleSeconds`→away-ish`}` must not be `"roaming"` by any route — assert the `null` case is `"parked"` and, separately, that a platform reporting `null` while the assistant is idle is still `"parked"`.
+  - **a fresh gesture outranks away but not the latch** (`Review Focus 3`): `{ ...active, explicitRequestMsAgo: 0 }` is `"parked"`; `{ ...active, cursorVisible: false, explicitRequestMsAgo: 0 }` is `"hidden"`.
+  - a stale gesture does not: `{ ...active, explicitRequestMsAgo: EXPLICIT_HOLD_S * 1000 + 1 }` is `"aside"`.
+  - the threshold is exclusive: `{ ...active, idleSeconds: AWAY_AFTER_S - 0.001 }` is `"aside"`, `{ ...active, idleSeconds: AWAY_AFTER_S }` is `"roaming"`.
+  - hot outranks away: `{ ...active, tone: "hot" }` is `"halted"` (and with `busy: true` it is `"parked"` — busy outranks hot).
+- `safeBoxX(1280, 72)` is `{ min: 56.25, max: 943.75 }`; `safeBoxX(120, 72)` (**`Review Focus 1`**) returns a box that is not inverted — assert `min <= max` and that both are inside `0..GRID_MAX`.
+- `wanderTarget` with a stub `random` returning `0` lands on the box's minimum x and `WANDER_Y.min`; with `1` it lands on the maxima; every target's `y` is inside `WANDER_Y`; **a target closer than `MIN_LEG_GRID` is resampled exactly once** (feed a `random` that returns a near point then a far one, assert you get the far one; then a `random` that returns a near point twice, assert you get the near one rather than a loop).
+- `exitPoint("left", HOME_POINT, { windowWidth: 1280, halfWidthPx: 72 })` has `x` at or below `-(halfWidthPx + EXIT_SLACK_PX)` in grid units, and `exitPoint("right", …)` symmetric; both keep `from.y` unchanged — assert the `y` of a point with a non-default `y` comes back untouched.
+- `legDurationMs` — a leg of `PET_SPEED_PX_PER_S` px is 1000ms on any window width; a zero-length leg is `MIN_LEG_MS`; a full-width leg on a 1280px window is `MAX_LEG_MS`; a **two-grid-unit** leg (**`Review Focus 5`**) is `MIN_LEG_MS` and finite.
+- `facingFor` — flips on a reversal, holds on a delta inside `TRAVEL_EPSILON` (`Review Focus 5`).
+- `resolvePanelSide(700, false, false)` is `true`; `resolvePanelSide(200, false, true)` is `false`; `resolvePanelSide(200, true, true)` is `true` (held while travelling); the threshold is `PANEL_FLIP_X`.
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `pnpm test -- src/features/pet/presence.test.ts`
+Expected: FAIL — `Failed to resolve import "./presence"`.
+
+- [ ] **Step 3: Implement `src/features/pet/presence.ts`**
+
+Every function above, with the spec's values as exported constants. Notes that decide the shape:
+
+- `resolvePresence` is a straight read of the §4 table in order, first match wins. Write the row order as the table has it, and put the comment the spec's §11 risk table asks for at the explicit-gesture row: it looks removable and is not.
+- `safeBoxX` must not invert on a narrow window: build it so `min` and `max` are ordered and clamped to `0..GRID_MAX` whatever the inputs are (the rig's own `clamp()` resolves rather than failing, and this must match).
+- `legDurationMs` measures distance in CSS pixels as `|to.x - from.x| / GRID_MAX * windowWidth`, then `distance / PET_SPEED_PX_PER_S * 1000`, clamped to `[MIN_LEG_MS, MAX_LEG_MS]`. Guard the zero-distance case explicitly.
+- `wanderTarget` draws `x` from `safeBoxX`, `y` from `WANDER_Y`, and resamples **once** if the target is within `MIN_LEG_GRID` of `from`.
+- `exitPoint` converts "half the pet plus slack, in px" into grid units and returns it negated (left) or as `GRID_MAX +` it (right), carrying `from.y` through unchanged — the pet leaves sideways, so the height is the caller's.
+- `facingFor` returns `previous` unless `to.x - from.x` exceeds `TRAVEL_EPSILON` in magnitude, in which case it returns `to.x < from.x`.
+
+- [ ] **Step 4: Run the tests to verify they pass**
+
+Run: `pnpm test -- src/features/pet/presence.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: Run the whole suite and the type checker**
+
+Run: `pnpm test && pnpm exec tsc --noEmit`
+Expected: every existing test still passes (81 today), no type errors. Nothing imports `presence.ts` yet, so the only new noise would be an unused-import error — `tsc` does not flag unused *exports*, so this task adds none.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src/features/pet/presence.ts src/features/pet/presence.test.ts
+git commit -m "feat: the pet's presence policy, targets and leg durations"
+```
+
+---
+
+### Task 2: The store learns *when* the user last asked for the pet
+
+The spec's §4.1 fix: a hotkey is hardware input, so without a stamped gesture the summon key is a no-op. One field, written by every action that shows the pet.
+
+**Files:**
+- Modify: `src/features/assistant/store.ts` (state type, initial state, and the actions that write `cursorVisible`)
+- Test: `src/features/assistant/store.test.ts` (append a `describe`)
+
+**Interfaces:**
+- Consumes: nothing new.
+- Produces: `requestedAt: number | null` on `AssistantState`, set to `Date.now()` by **every action in the store that turns `cursorVisible` on** — `grep -n "cursorVisible: true" src/features/assistant/store.ts` is the authority, not this list, because a missed site is a silent no-op hotkey; today that is `toggleCursorVisible`, `pointAt`, `dock` and `toggleFollowMouse`. `getInitialState().requestedAt` is `null`. No new action; no other field changes meaning.
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `src/features/assistant/store.test.ts`, in the file's existing style (it uses `useAssistantStore.getInitialState()` for defaults and `setState` in `beforeEach`):
+
+- `it("defaults to no request")` — `getInitialState().requestedAt` is `null`.
+- `it("stamps a request when the pet is summoned")` — `toggleCursorVisible()` sets `requestedAt` to a number, and a second call does not move it backwards (assert `>=` the first value; do not assert equality of two `Date.now()` calls).
+- one `it` per remaining action whose new state has `cursorVisible` true (`pointAt`, `dock`, `toggleFollowMouse`, plus anything your grep finds), each asserting `requestedAt` is a number afterwards. A table-driven loop over action names is fine and preferred.
+- `it("does not stamp on an action that leaves the pet hidden")` — pick one from your grep's *non*-matches and assert a previously set `requestedAt` is unchanged by it.
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `pnpm test -- src/features/assistant/store.test.ts`
+Expected: FAIL — `expected null to be a number` (or similar).
+
+- [ ] **Step 3: Implement in `src/features/assistant/store.ts`**
+
+Add `requestedAt: number | null` to the type and `null` to the initial state, then write `requestedAt: Date.now()` in the returned object of each action listed above. `setPointer` stamps only on the non-null branch. Add one comment at `requestedAt`'s declaration saying what it is for and pointing at the spec, because a field that only a hotkey writes is otherwise indistinguishable from a leftover.
+
+- [ ] **Step 4: Run the tests to verify they pass**
+
+Run: `pnpm test -- src/features/assistant/store.test.ts`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/assistant/store.ts src/features/assistant/store.test.ts
+git commit -m "feat: stamp every gesture that asks for the pet"
+```
+
+---
+
+### Task 3: The idle signal — one Rust command, one wrapper, one poll
+
+**Files:**
+- Create: `src-tauri/src/idle.rs`
+- Modify: `src-tauri/src/lib.rs` (the `mod` list and `invoke_handler`)
+- Modify: `src-tauri/Cargo.toml` (the `[target.'cfg(windows)'.dependencies]` block only)
+- Modify: `src/lib/tauri.ts` (add one wrapper)
+- Create: `src/features/pet/useInputIdle.ts`
+
+**Interfaces:**
+- Consumes: `IDLE_POLL_MS` from `./presence` (Task 1); the query pattern in `useAssistant.ts:20-29`.
+- Produces: Rust `input_idle_seconds() -> Option<f64>`; `fetchInputIdleSeconds(): Promise<number | null>`; `useInputIdleSeconds(enabled: boolean): number | null`.
+
+- [ ] **Step 1: Implement the Rust command**
+
+`src-tauri/src/idle.rs`, with the signature and the platform split the spec's §4.2 fixes:
+
+- `#[tauri::command] pub fn input_idle_seconds() -> Option<f64>`
+- macOS (`#[cfg(target_os = "macos")]`): an `extern "C"` block declaring
+  `fn CGEventSourceSecondsSinceLastEventType(state_id: u32, event_type: u32) -> f64;`
+  linked with `#[link(name = "CoreGraphics", kind = "framework")]`, called with
+  `(0, 0xFFFF_FFFF)`. Return `Some(seconds)`; `None` only if the value is not finite.
+- Windows (`#[cfg(target_os = "windows")]`): `GetLastInputInfo` with
+  `LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 }`, then
+  `GetTickCount().wrapping_sub(dwTime)` as milliseconds. Use
+  `saturating_sub` on the millisecond difference — `dwTime` is not guaranteed
+  monotonic — and return `Some(ms as f64 / 1000.0)`.
+- Every other platform: `None`.
+- The file's doc comment must say what the number is, that `None` means "cannot
+  be read, treat the user as active", and that **all thresholds live in
+  TypeScript** (`presence.ts`), because that is the reason the command returns a
+  raw number instead of a boolean.
+
+Register it in `src-tauri/src/lib.rs`: `mod idle;` beside the other `mod` lines, and `idle::input_idle_seconds` in `invoke_handler`.
+
+Add to the Windows dependency block: `"Win32_UI_Input_KeyboardAndMouse"` and `"Win32_System_SystemInformation"` to the existing feature list. Nothing changes on macOS.
+
+- [ ] **Step 2: Verify it compiles**
+
+Run: `cargo check --manifest-path src-tauri/Cargo.toml`
+Expected: no errors. (`cargo check` is the whole automated evidence for the Rust half: the command reads an OS counter and no test can pin a value it does not control. On a platform other than macOS or Windows this compiles to the `None` arm and must still be warning-free.)
+
+- [ ] **Step 3: Add the TypeScript wrapper**
+
+In `src/lib/tauri.ts`, beside `fetchCursorPosition`:
+
+```ts
+export async function fetchInputIdleSeconds(): Promise<number | null> {
+  return z.number().nullable().parse(await invoke("input_idle_seconds"));
+}
+```
+
+Follow the file's existing convention rather than this snippet's letter: if `tauri.ts` imports schemas by name from `./schemas` instead of importing `z` itself, add `export const idleSecondsSchema = z.number().nullable()` there and use it here. Do not add a second zod import style to one file.
+
+- [ ] **Step 4: Add the hook**
+
+`src/features/pet/useInputIdle.ts`:
+
+```ts
+export function useInputIdleSeconds(enabled: boolean): number | null
+```
+
+A `useQuery` on `["input-idle"]` calling `fetchInputIdleSeconds`, with
+`enabled`, `refetchInterval: enabled ? IDLE_POLL_MS : false`,
+`refetchIntervalInBackground: true`, `staleTime: 0` — the same five settings as
+`useCursorPosition`, and for the same reason: the stage window is unfocused by
+design, so a background-throttled timer would report a stale idle time.
+
+**It must return `null` for `undefined`** — that is the hook's one job beyond the
+query, and it is what stops a launch's first second from reading as "away"
+(`Review Focus 2`). Put a comment saying so, naming `presence.ts`'s row 2.
+
+- [ ] **Step 5: Verify types and tests**
+
+Run: `pnpm exec tsc --noEmit && pnpm test`
+Expected: PASS. The hook has no unit test: this suite is `environment: "node"` with no renderer and no `@testing-library/react`, so a React Query hook cannot be exercised here. Its evidence is the type checker plus checklist item 5 in Task 8 — say that in the commit body rather than implying coverage.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add src-tauri/src/idle.rs src-tauri/src/lib.rs src-tauri/Cargo.toml src/lib/tauri.ts src/features/pet/useInputIdle.ts
+git commit -m "feat: read how long the user has been idle, from the OS"
+```
+
+---
+
+### Task 4: `useLegs` — a walk that lasts as long as it looks like it lasts
+
+Replaces the derivation that makes `travelling` true for one render per target change (spec §5.1). This is the refactor the feature pays for, and it also changes following (§5.3).
+
+**Files:**
+- Create: `src/features/pet/useLegs.ts`
+- Modify: `src/features/pet/locomotion.ts` (drop `travelling`/`facesLeft` from the return type and `previous` from the args)
+- Modify: `src/features/pet/locomotion.test.ts` (delete the cases that pin the removed outputs; keep the clamp cases)
+- Modify: `src/features/pet/Pet.tsx` (use `useLegs`; the rig's transition becomes `--leg`-driven instead of `duration-500`)
+
+**Interfaces:**
+- Consumes: `legDurationMs`, `facingFor` from `./presence` (Task 1).
+- Produces:
+  - `resolveLocomotion(args: { mode: CursorMode; pointer: GridPoint | null; liveCursor: GridPoint | null }): { target: GridPoint }` — `Locomotion` loses two fields and the function loses `previous` (nothing else read it); `clampPoint`, `clampAxis`, `GRID_MAX` and `TRAVEL_EPSILON` keep their current exports (the last two are imported by `presence.ts`).
+  - `useLegs(target: GridPoint, opts: { reducedMotion: boolean; measure: () => GridPoint | null }): { travelling: boolean; durationMs: number; facesLeft: boolean; target: GridPoint; cancel: () => void }`
+  - `measure` is Pet's own function (§Task 4 step 3) returning the rig's current anchor in grid units, or `null`.
+
+- [ ] **Step 1: Write the failing test**
+
+`locomotion.test.ts` changes rather than grows, so the "failing" evidence here is the type checker and the deletions. Edit the file:
+
+- Delete every case asserting `travelling` or `facesLeft` (the clamp cases, the `+Infinity` case and the home fallback stay).
+- Change each expected object to `{ target: … }` only.
+
+Then add one new case to the *pure* module that the legs hook needs — `facingFor` already covers it in `presence.test.ts` (Task 1), so this task adds no new pure test. State that explicitly in the commit body: the new logic is a timer and a DOM read, neither of which this suite can see.
+
+- [ ] **Step 2: Run `tsc` to see it fail**
+
+Run: `pnpm exec tsc --noEmit`
+Expected: FAIL — `Property 'travelling' does not exist on type '{ target: GridPoint }'` at `Pet.tsx:46`, and the same for `facesLeft`.
+
+- [ ] **Step 3: Implement `locomotion.ts`'s simplification and `useLegs.ts`**
+
+`locomotion.ts`: keep `resolveLocomotion`'s resolution and clamping exactly as they are, drop `previous` from its signature and the two fields from its return.
+
+`useLegs.ts`:
+
+- State: `travelling` (boolean), `durationMs` (number), `facesLeft` (boolean), `frozen: GridPoint | null`, and refs for the previous target, the previous facing and the pending timeout.
+- On each render where `target` differs from the previous target: clear the pending timeout; `from = previousTarget`; `durationMs = legDurationMs(from, target, window.innerWidth)`; `facesLeft = facingFor(from, target, previousFacing)`; `travelling = true` unless `reducedMotion`; clear `frozen`; arm a timeout of `durationMs` (no timer when `reducedMotion`) that sets `travelling = false`.
+- `reducedMotion`: `durationMs` is `0` and `travelling` stays `false` — the pet jumps, which is the spec's §7.4 and also what `globals.css:119`'s `transition: none !important` already enforces. `facesLeft` is still computed.
+- `cancel()`: `const p = measure(); if (!p) return;` then set `frozen = p`, `travelling = false`, and re-anchor the previous target to `p` so the next leg measures from the truth (spec §4.4). **A `null` from `measure` is a no-op, not a throw** (`Review Focus 4`).
+- Return `target: frozen ?? target`. Clear the timeout on unmount.
+
+In `Pet.tsx`:
+- Replace the `previous` ref and the `resolveLocomotion({ …, previous })` call with `const legs = useLegs(target, { reducedMotion, measure })`.
+- The rig's `className` loses `duration-500` and gains `style.transitionDuration = \`${legs.durationMs}ms\``. Keep `transition-[top,left] ease-out`; the easing stays a taste call for the human (spec §10).
+- Pass `legs.facesLeft` to `resolveSprite` where `facesLeft` was, and `legs.travelling` wherever the pose ladder is called — the ladder's walking rung (base spec §10.2 row 8) must keep receiving it, now from a value that lasts as long as the walk does.
+- Add `ref={rigRef}` to the rig and write `measure` as: read `getBoundingClientRect()`, return `x` as the box's horizontal centre and `y` as its bottom, converted from px to grid by `window.innerWidth`/`window.innerHeight`. Comment that the rig anchors bottom-centre, so those are the two coordinates the hook needs.
+- Keep the existing `previousTone` ref and the `spent` effect untouched.
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm test && pnpm exec tsc --noEmit`
+Expected: PASS. `locomotion.test.ts` is smaller; the total is no longer 81 and the drop is the deleted `travelling`/`facesLeft` cases — say the new count in the commit body so nobody reads it as lost coverage.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/pet/locomotion.ts src/features/pet/locomotion.test.ts src/features/pet/useLegs.ts src/features/pet/Pet.tsx
+git commit -m "refactor: a walk is a leg with a duration, not a render flag"
+```
+
+---
+
+### Task 5: `useWander` — targets and dwell
+
+**Files:**
+- Create: `src/features/pet/useWander.ts`
+- Modify: `src/features/pet/Pet.tsx` (draw a target while roaming; use it as the leg target)
+- Modify: `src/features/pet/Pet.tsx` (cancel a leg when presence leaves roaming)
+
+**Interfaces:**
+- Consumes: `wanderTarget`, `legDurationMs`, `DWELL_MIN_MS`, `DWELL_MAX_MS` from `./presence` (Task 1); `HOME_POINT` from `../assistant/store`.
+- Produces: `useWander(active: boolean, opts: { halfWidthPx: number; random?: () => number }): GridPoint | null`
+
+- [ ] **Step 1: Implement the hook**
+
+- `active` false → clear both timers and return `null`.
+- On `active` turning true → draw immediately (`wanderTarget(from = HOME_POINT, …)`) so the pet walks *in* on arrival rather than standing at home first.
+- After a dwell, draw the next target from the previous one, and start the next dwell.
+- The dwell length is `legDurationMs(previous, next, window.innerWidth) + dwellRandom`, where `dwellRandom` is uniform over `[DWELL_MIN_MS, DWELL_MAX_MS]`. **The hook calls the pure `legDurationMs` itself** rather than taking `travelling` from `useLegs`: feeding `useLegs`' output back into `useWander` would make the two hooks mutually dependent, and the duplication is one call to a tested function. Put that sentence in a comment, or the next reader will "fix" it into a cycle.
+- `random` is injectable and defaults to `Math.random`, so a future test can drive it.
+- Clear both timers on unmount.
+
+- [ ] **Step 2: Wire it into `Pet.tsx`**
+
+- `const presence = resolvePresence({ … })` — the first call site of Task 1's policy. `busy` is the pose ladder's own "not idle" condition (base spec §10.2): if `Pet.tsx` already computes it as one expression, name it `const busy = …` and pass it; if the three inputs are spread across the ladder call, extract them into that one local rather than duplicating the condition. `idleSeconds` comes from `useInputIdleSeconds(true)`; `explicitRequestMsAgo` is `requestedAt === null ? null : Date.now() - requestedAt`.
+- `const wander = useWander(presence === "roaming", { halfWidthPx: PET_WIDTH / 2 })`.
+- The leg target becomes, in this order (and this order is the spec's §4.3 and §6.2, so do not re-derive it):
+  - `"halted"` → **the target it already had** (§4.3: a hot machine stops the pet where it stands; a new target here would walk it home and that is a bug the cancel step below only papers over). Keep it in a ref beside the previous presence.
+  - `"roaming"` → `wander ?? HOME_POINT`.
+  - `"parked"` while `cursorMode` is `"docked"` → `HOME_POINT`.
+  - `"parked"` while following or pinned → the `resolveLocomotion` target, which is the pointer: it must still win, and it is not a "home".
+  - `"aside"`, `"hidden"`, `"leaving"`, `"arriving"` → the exit leg, which is Task 6's override; until Task 6 lands they fall through to `HOME_POINT`.
+  Keep the `resolveLocomotion` call — do not delete it, and do not let it be dead code for the docked case, which is what the last two lines say.
+- **Cancel on leaving roaming** (spec §4.4): an effect that calls `legs.cancel()` when `presence` leaves `"roaming"` and the leg was in flight. This is what stops a hot machine gliding with the slump on. Use a ref of the previous presence so it fires on the transition only, and comment that the hot case is the reason (`Review Focus 4`).
+- **`⌃⌥D` needs no case here** (spec §7.5): `dock()` stamps `requestedAt` (Task 2), so the hold parks the pet — and a parked pet's target is `HOME_POINT`, which is the "come here now" the user asked for. When the hold expires, `presence` returns to `"roaming"` and this hook draws a **fresh** target, which is the "waits a beat, resumes wandering" — the beat is the hold. Write that in a comment: the absence of a `⌃⌥D` branch looks like an oversight and is not one.
+
+- [ ] **Step 3: Verify**
+
+Run: `pnpm test && pnpm exec tsc --noEmit`
+Expected: PASS.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add src/features/pet/useWander.ts src/features/pet/Pet.tsx
+git commit -m "feat: the pet roams while the user is away"
+```
+
+---
+
+### Task 6: `usePetVisibility` — the exit and the entrance
+
+**Files:**
+- Create: `src/features/pet/usePetVisibility.ts`
+- Modify: `src/features/pet/Pet.tsx` (replace `if (!cursorVisible) return null`; the conditional clamp; the exit/entrance targets)
+
+**Interfaces:**
+- Consumes: `exitSide`, `exitPoint`, `legDurationMs`, `Side` from `./presence` (Task 1).
+- Produces:
+  - `type VisibilityPhase = "in" | "leaving" | "out" | "arriving"`
+  - `usePetVisibility(opts: { wantVisible: boolean; side: Side; legMs: number; reducedMotion: boolean }): { phase: VisibilityPhase; side: Side }`
+
+- [ ] **Step 1: Implement the hook**
+
+The phase machine of spec §6.2:
+
+- `in` + `wantVisible` false → `leaving`, freezing `side` at that moment.
+- `leaving` → timer of `legMs + slack` → `out`. **A timer, not `transitionend`** (spec §6.3): the app ships WebKit, which has never executed this mechanism, and a transition that silently does not fire would leave the pet frozen half-off-screen.
+- `out` + `wantVisible` true → `arriving` → timer → `in`.
+- **From any phase, `wantVisible` true wins immediately** — the failsafe: `⌃⌥H` / `⌃⌥D` / `⌃⌥F` / `⌃⌥P` must recover the pet even if a timer never fired.
+- `reducedMotion` → `leaving`/`arriving` are skipped entirely: `in` ↔ `out` in one step (§7.4).
+- Clear the timer on unmount and on every transition.
+
+- [ ] **Step 2: Wire it into `Pet.tsx`**
+
+- `const wantVisible = cursorVisible && presence !== "aside";`
+- `const exiting = exitSide(legs.target.x)`; `const exitLeg = exitPoint(exiting, legs.target, { windowWidth: window.innerWidth, halfWidthPx: PET_WIDTH / 2 })`; `const legMs = legDurationMs(legs.target, exitLeg, window.innerWidth)`.
+- `const { phase } = usePetVisibility({ wantVisible, side: exiting, legMs, reducedMotion })`.
+- **Render nothing only in `out`**: `if (phase === "out") return null;`.
+- The leg target while `phase` is `"leaving"` is `exitLeg` (an out-of-range coordinate — this is the only place one is allowed); while `"arriving"`, the first render must be `exitLeg` and the next the presence target, so the transition carries the pet *in* rather than from wherever the browser last painted (spec §6.4; the two-frame ordering is the fiddly part — a `useState` set in an effect is enough).
+- **The clamp is conditional**: on the rig, `--x` is `clamp(…)` normally and the bare `x%` during `leaving` and `arriving`. Keep `--y`'s clamp in every phase — the pet leaves sideways, never vertically. Comment the pair, because an unconditional clamp here reads like an oversight and silently breaks the exit.
+- The pet's pose during these legs needs no new rung: the target changes by a large distance, so `useLegs` reports `travelling` and the ladder plays `run` (base spec §10.2 row 8).
+
+- [ ] **Step 3: Verify**
+
+Run: `pnpm test && pnpm exec tsc --noEmit`
+Expected: PASS. The phase machine has no unit test — it is timers and rendering, which this node-environment suite cannot exercise. Its evidence is the type checker and checklist items 1, 4 and 6.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add src/features/pet/usePetVisibility.ts src/features/pet/Pet.tsx
+git commit -m "feat: the pet runs off the edge and comes back when summoned"
+```
+
+---
+
+### Task 7: The coordinate wrapper — the bubble's two anchors and the panel's two homes
+
+The layout half of the increment: lift the coordinate so two elements can read it, put the bubble above the pet's head, and give the panel somewhere to be while the pet is away.
+
+**Files:**
+- Modify: `src/features/pet/Pet.tsx` (the wrapper; the rig becomes its child; the bubble joins it; the panel's second anchor and `resolvePanelSide`)
+- Modify: `src/features/assistant/SpeechBubble.tsx` (placement)
+- Modify: `src/features/assistant/Assistant.tsx` (drop its `<SpeechBubble />`)
+
+**Interfaces:**
+- Consumes: `resolvePanelSide` from `./presence` (Task 1); `PANEL_FLIP_X`; the `phase` and `presence` values from Tasks 5 and 6.
+- Produces: no new exported names. `SpeechBubble` gains one prop choosing between its two anchors — `anchor: "pet" | "window"`, or the existing prop that already does this if there is one; `Assistant.tsx` no longer renders it.
+
+- [ ] **Step 1: Read what the bubble does today**
+
+`SpeechBubble.tsx:24-27` is the whole of the current placement: pinned bubbles sit at `left-(--x) top-(--y) translate-x-6 translate-y-6` (6px right and *down* from a bottom-anchored coordinate — i.e. on the pet), and everything else sits at `bottom-28 left-1/2 -translate-x-1/2`, the bottom centre of the window.
+
+- [ ] **Step 2: Move the coordinate up and re-anchor the bubble**
+
+- `Pet` renders one `fixed inset-0 pointer-events-none` wrapper carrying `--x` and `--y` in its `style`, and the rig becomes its child (`absolute top-(--y) left-(--x) …`, transform and transition unchanged). The wrapper owns the coordinate because the bubble needs it too. Its `inset-0` does not change what the clamps resolve against — `100%` was the viewport and still is.
+- The bubble is a sibling of the rig inside that wrapper, positioned above the sprite's box: `bottom` anchored at `var(--y)` (the pet's feet) plus the pet's height, or equivalently `top` at the same coordinate with a negative offset — pick whichever reads shorter and comment it, because the rig's bottom-centre anchor is the thing that makes the arithmetic non-obvious.
+- Horizontally it is clamped inside the window:
+  `left: clamp(8px, calc(var(--x) - 130px), calc(100% - 268px))` for a 260px bubble with an 8px gutter each side. `--x` is already a length (`clamp(72px, x%, calc(100% - 72px))`), so this composes. Give the bubble `w-[260px]` and let it wrap.
+- **The bubble's visibility is its own** (spec §9): it renders whenever `bubble` is non-null, anchored above the pet when the pet is rendered and at the window's bottom-centre (`bottom-28 left-1/2 -translate-x-1/2`, today's non-pinned anchor) when the pet is absent. This preserves today's behaviour — `Assistant` renders it regardless of `cursorVisible` — which moving it into the rig would otherwise delete. Keep `role="status"` and `BUBBLE_TTL_MS` unchanged.
+- `Assistant.tsx` drops its `<SpeechBubble />`.
+
+- [ ] **Step 3: Give the panel its second home**
+
+- `panelVisible` becomes `mode === "docked" && cursorVisible`: the latch removes the panel, exactly as today (where the whole rig unmounts), while the *automatic* away behaviour does not (spec §8.1).
+- When `presence === "aside"` or `phase` is `"leaving"` / `"arriving"`, the panel renders at the wrapper level, `absolute top-4 right-4` — so it never travels out of the window.
+- Otherwise it stays where it is: `absolute top-1/2 w-[240px] -translate-y-1/2` with `left-full ml-3` / `right-full mr-3`.
+- `panelOnLeft` becomes `resolvePanelSide(legs.target.x, legs.travelling, previousSide.current)`, with a ref holding the last decided side, updated on every render where `travelling` is false. Delete the comment block at `Pet.tsx:107-121` that explains why the flip cannot fire — it can now, and the carry-forward that said so is closed. Replace it with one comment saying the decision is taken at rest and held mid-leg, and why (the rendered position is not readable in TS while CSS owns the interpolation).
+
+- [ ] **Step 4: Verify**
+
+Run: `pnpm test && pnpm exec tsc --noEmit`
+Expected: PASS.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/features/pet/Pet.tsx src/features/assistant/SpeechBubble.tsx src/features/assistant/Assistant.tsx
+git commit -m "feat: the bubble rides the pet, and the panel keeps its place"
+```
+
+---
+
+### Task 8: Documentation, and the one manual acceptance checklist
+
+**Files:**
+- Modify: `docs/superpowers/specs/2026-10-17-pet-presence-and-wander-design.md` (status line)
+- Modify: this plan (append the checklist)
+- Modify: `README.md` (only if it names the panel's position — check first)
+
+**Interfaces:**
+- Consumes: every "a human should verify" step in Tasks 1–7.
+- Produces: the checklist a human works through once, and the pointer that gets them there.
+
+- [ ] **Step 1: Write the manual acceptance checklist**
+
+Append a `## Manual acceptance checklist` section to this plan. It must contain, in the order a human would actually test them, and each with the **expected** result written out (not just the action):
+
+1. **Recovery first, because a stuck-invisible pet is the one failure worse than not having the feature** (spec §11): with the pet roaming, press `⌃⌥H` mid-walk; it runs to the nearest edge and vanishes. Press `⌃⌥H` again: it comes in from that edge and resumes. Repeat while *typing continuously* — the pet must come in and stay for its hold, not flash and leave (spec §4.1).
+2. **Roaming**: leave the machine alone for 15s. The pet walks between points across the screen, pausing 2–6s between legs, and reaches both side edges without clipping.
+3. **Getting out of the way**: move the mouse. The pet walks to the nearer edge and vanishes; the stats panel moves to the window's top-right and stays legible. Stop for 15s: the pet returns and the panel comes back to it.
+4. **Foot-slide**: watch a long leg. Do the legs match the ground covered? If they slide, `PET_SPEED_PX_PER_S` is the one knob (`presence.ts`).
+5. **Follow feel**: `⌃⌥F`, move the pointer. Tighter than the old flat 500ms by design; it should read as following, not snapping.
+6. **The bubble**: `⌃⌥T` with the pet at its leftmost and rightmost reachable positions, and a long message. It must sit above the head, never on the face, and stay inside the window.
+7. **The bubble with the pet latched away**: `⌃⌥H` to hide the pet, then `⌃⌥T`. The bubble must still appear, at the window's bottom-centre.
+8. **The panel's side flip**: `⌃⌥D` from the far right. The panel must not run off the window edge.
+9. **Hot machine, and the cancel that goes with it** (if reachable): start a long leg, then make the machine hot mid-walk. The pet must **stop where it stands and slump** rather than gliding to its target and slumping there (spec §4.4, `Review Focus 4`). Then let it cool: the next leg must start from where it actually stopped, with no jump.
+10. **Reduced motion** (System Settings → Accessibility → Display): no walking at all, no exit run; the pet appears and disappears in one step, and its idle loop still animates.
+11. **WebKit, which has never executed any of this** (carry-forward): these items on this machine are the first execution of the leg machinery on the shipping engine, not a repetition of an automated result.
+
+- [ ] **Step 2: Update the design doc's status**
+
+Change its status line from "design, awaiting approval" to record that it was approved and implemented, with the date, and note anything the build changed from the design — if nothing did, say so explicitly, because a reader cannot tell "implemented exactly" from "the doc was never revisited".
+
+- [ ] **Step 3: Check the README**
+
+`README.md` still names the retired overlay window (a known staleness from the previous run). If it describes where the stats panel or the pet sits, correct those sentences; if it does not, leave it and say so in the commit body rather than expanding scope.
+
+- [ ] **Step 4: Final full evidence**
+
+Run: `pnpm test && pnpm exec tsc --noEmit && cargo check --manifest-path src-tauri/Cargo.toml`
+Expected: all green. Record the test count in the commit body; it is expected to be lower than the 81 this branch started with, because Task 4 deleted the `travelling`/`facesLeft` cases in `locomotion.test.ts` and Tasks 1–2 added more than they removed.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add docs/ README.md
+git commit -m "docs: the checklist for the pet's presence, and what changed"
+```
