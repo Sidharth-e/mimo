@@ -1449,7 +1449,7 @@ export function usePrefersReducedMotion(): boolean {
 
 - [ ] **Step 5: Implement `src/features/pet/Pet.tsx`**
 
-Reads stats and the store, resolves locomotion and the animation, renders the sprite inside a positioned rig. The rig's position reuses the existing `--x`/`--y` custom-property convention from `SpeechBubble` (`x/10` percent). `previous` and `previousTone` are refs so the resolvers can diff against the last committed frame, and `spent` is the one-shot name reported by `animationend`.
+Reads stats and the store, resolves locomotion and the animation, renders the sprite inside a positioned rig. The rig's position reuses the existing `--x`/`--y` custom-property convention from `SpeechBubble` (`x/10` percent), with both values wrapped in `clamp()` so the pet stays wholly on screen at the grid's edges. That clamp is a correctness requirement, not a refinement — `clampPoint` admits 0, and a feet-anchored pet at the top edge is entirely invisible; the snippet's comment carries the full argument and the two rejected alternatives for the anchor itself. `previous` and `previousTone` are refs so the resolvers can diff against the last committed frame, and `spent` is the one-shot name reported by `animationend`.
 
 Two details the signature does not reveal: the refs are written in an **effect**, not during render (writing a ref during render is wrong under React 19's double-invoke), and the `cursorVisible` early return sits **after** every hook so hook order stays stable when the pet is hidden.
 
@@ -1463,12 +1463,18 @@ import { useCursorPosition } from "../assistant/useAssistant";
 import { aggregateTone, type Tone } from "../hud/tone";
 import { useSystemStats } from "../hud/useSystemStats";
 import { PetSprite, usePetStylesheet } from "./PetSprite";
+import { PET_SCALE } from "./keyframes";
 import { resolveLocomotion } from "./locomotion";
 import { parsePetManifest } from "./manifest";
 import { resolvePetAnimation } from "./state";
 import { usePrefersReducedMotion } from "./useReducedMotion";
 
 const pet = parsePetManifest(petJson);
+
+// The rig's clamp below needs the pet's rendered box in CSS pixels, not its grid position:
+// 144 × 156 for the bundled sheet at `PET_SCALE` 0.75.
+const PET_WIDTH = pet.frameWidth * PET_SCALE;
+const PET_HEIGHT = pet.frameHeight * PET_SCALE;
 
 export function Pet() {
   usePetStylesheet(pet, spritesheetUrl);
@@ -1493,7 +1499,12 @@ export function Pet() {
   const { target, travelling, facesLeft } = resolveLocomotion({
     mode,
     pointer,
-    liveCursor,
+    // `?? null` adapts a real type mismatch rather than papering over one: `useCursorPosition`
+    // hands back `GridPoint | undefined` (a TanStack query's absence type), while Task 5's
+    // reviewed `Locomotion` input declares `GridPoint | null`. Both mean "no cursor data".
+    // Adapting here keeps Task 5's signature untouched; the underlying mismatch is noted for
+    // the final review, since every future call site will need the same token.
+    liveCursor: liveCursor ?? null,
     previous: previous.current,
   });
 
@@ -1558,7 +1569,20 @@ export function Pet() {
     // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
     <div
       className="pointer-events-none fixed top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out duration-500"
-      style={{ "--x": `${target.x / 10}%`, "--y": `${target.y / 10}%` } as React.CSSProperties}
+      // The clamp is what makes "the pet is the pointer" survive the screen's edges, and it
+      // is not optional. `clampPoint` holds the coordinate inside 0-1000, but **0 is a legal
+      // coordinate**, and a feet-anchored pet at `top: 0` sits *entirely* above the window
+      // — while the pointer spends real time at the top edge, on every menu bar and browser
+      // tab. `x: 0` and `x: 1000` are the same problem sideways: a bottom-centre anchor
+      // hangs half the pet off the left or right. Clamping the anchor against the pet's own
+      // box turns "usually on screen" into "wholly on screen in every mode", and it does so
+      // without touching `resolveLocomotion`, whose output stays a clean grid coordinate.
+      // `clamp()` resolves rather than failing even if min exceeds max on a window narrower
+      // than the pet, so there is no invalid-value branch to handle.
+      style={{
+        "--x": `clamp(${PET_WIDTH / 2}px, ${target.x / 10}%, calc(100% - ${PET_WIDTH / 2}px))`,
+        "--y": `clamp(${PET_HEIGHT}px, ${target.y / 10}%, 100%)`,
+      } as React.CSSProperties}
     >
       <PetSprite
         pet={pet}
@@ -1592,7 +1616,7 @@ Run: `pnpm test`
 Expected: PASS.
 
 Run: `pnpm tauri dev`
-Expected: a pet sitting at `HOME_POINT` (bottom-centre), **wholly inside the window — the entire pet, feet to head, not just its head above the bottom edge**, cycling through its idle row — visibly breathing/looping, not a frozen frame. The clipping half of that is the check that the rig's `-translate-x-1/2 -translate-y-full` is present: without it the pet is 73% below the window bottom at rest, which is easy to mistake for "the pet is small" rather than "the pet is cut off". Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse and **faces the way it is going** — moving left, its legs must run leftward, not rightward, and its body must lead with the left side. This is the pairing most likely to look wrong while still animating: the sprite is mirrored by the container and the row is the opposite direction's, so the two only cancel out if both are applied. If the pet appears to moonwalk — gliding left while its legs run right — they are inverted. Confirm it also mirrors while idling and greeting, so every pose faces the travel direction. While following, also drive the pointer to the **bottom edge of the screen** and confirm the pet stays fully visible there — that is the case a raised `HOME_POINT.y` would have left broken.
+Expected: a pet sitting at `HOME_POINT` (bottom-centre), **wholly inside the window — the entire pet, feet to head, not just its head above the bottom edge**, cycling through its idle row — visibly breathing/looping, not a frozen frame. The clipping half of that is the check that the rig's `-translate-x-1/2 -translate-y-full` is present: without it the pet is 73% below the window bottom at rest, which is easy to mistake for "the pet is small" rather than "the pet is cut off". Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse and **faces the way it is going** — moving left, its legs must run leftward, not rightward, and its body must lead with the left side. This is the pairing most likely to look wrong while still animating: the sprite is mirrored by the container and the row is the opposite direction's, so the two only cancel out if both are applied. If the pet appears to moonwalk — gliding left while its legs run right — they are inverted. Confirm it also mirrors while idling and greeting, so every pose faces the travel direction. While following, also drive the pointer to all four edges of the screen and confirm the pet stays **wholly** visible at each. The bottom edge is the case a raised `HOME_POINT.y` would have left broken; the top edge is the case the feet anchor creates, since a pet anchored by its feet at `top: 0` is entirely above the window. If the pet vanishes or is cut off at any edge, the `clamp()` on `--x`/`--y` is missing or its min/max are wrong — the pet spends real time at the top edge during ordinary mousing, so this is not an exotic case.
 
 Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
 
