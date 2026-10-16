@@ -1,7 +1,85 @@
-# Tauri + React + Typescript
+# mimo
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+A cross-platform game overlay: a transparent, click-through, always-on-top window that
+shows live system stats over whatever is on screen.
 
-## Recommended IDE Setup
+Built on Tauri 2 + React.
 
-- [VS Code](https://code.visualstudio.com/) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
+## Keys
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Shift+O` | Toggle edit mode (unlocks click-through so you can drag the overlay) |
+| `Ctrl+Shift+Q` | Quit |
+
+`Ctrl+Shift+Q` exists because the app runs as a macOS *accessory*: no Dock icon, no menu
+bar, and no window chrome, so there is no other way to close it. The overlay is
+click-through by default, so mouse input goes to the game underneath it.
+
+## Layout
+
+```
+src-tauri/
+  src/lib.rs       Window setup, click-through toggle, hotkey registration
+  src/overlay.rs   Per-platform "float above everything, fullscreen included"
+  src/stats.rs     Background stats sampler + the system_stats command
+  tauri.conf.json  The overlay window's declarative flags
+src/
+  App.tsx          The HUD
+  App.css          Design tokens and styles
+```
+
+Everything that is identical on both platforms (`transparent`, `decorations: false`,
+`alwaysOnTop`, `skipTaskbar`, `shadow: false`, `focus: false`) is declared in
+`tauri.conf.json`. `overlay.rs` holds only what each OS does differently.
+
+## Platform support
+
+| | Windows | macOS |
+| --- | --- | --- |
+| Over borderless / windowed games | Yes | Yes |
+| Over native fullscreen | Yes if borderless; no for exclusive fullscreen | Yes — fullscreen is a Space, and `FullScreenAuxiliary` handles it |
+| Over exclusive-fullscreen games | No — needs DLL injection (anti-cheat risk) | Mostly N/A |
+| FPS | Not implemented (see below) | Not available: no public API for another app's frame rate |
+| CPU / RAM / temperature | Yes | Yes |
+
+macOS needs `ActivationPolicy::Accessory` for this. Without it, a regular app's window is
+generally *not* composited over another app's fullscreen Space, whatever collection
+behaviour it sets.
+
+## Status
+
+Implemented: the overlay window, click-through + edit mode, the hotkeys, and a CPU / memory
+/ temperature HUD that polls `system_stats` once a second.
+
+Not implemented: **FPS.** On Windows this means a PresentMon sidecar, which is a
+substantial piece of work on its own and cannot be built or tested from macOS. On macOS
+there is no equivalent, so real FPS is Windows-only by necessity and should be gated behind
+`#[cfg(windows)]` on the Rust side. The HUD's `metrics` column is where a third row would go.
+
+## Notes
+
+- **Temperature is a heuristic.** sysinfo's sensor list mixes real die temperatures with
+  `tdev` deviation and `tcal` calibration readings, some of which are negative. `stats.rs`
+  filters to a plausible band and reports the hottest survivor. That reliably lands on a
+  die temperature, but it is not a calibrated reading. When nothing plausible is readable
+  the HUD shows `—` rather than a fabricated number.
+- **Pin the `windows` crate to Tauri's own version** (`cargo tree -i windows`, 0.62 as of
+  Tauri 2.12). Tauri re-exports `windows::Win32::Foundation::HWND`, so a mismatched version
+  produces two distinct `HWND` types and `overlay.rs` will not typecheck.
+- **No `backdrop-filter`.** A transparent Tauri webview has the desktop outside its own
+  compositing stack, so blurring the game behind the panel does not work. Legibility comes
+  from the panel's own opacity. For real frosted glass, `window-vibrancy` applies a native
+  `NSVisualEffectView` on macOS (already a transitive dependency of Tauri).
+- **Test over a real fullscreen app on each OS.** Behaviour varies by game engine and macOS
+  version.
+- If the overlay misbehaves when switching Spaces on recent macOS, `tauri-nspanel` converts
+  the window into a true non-activating `NSPanel` and is the most robust option. Its API
+  changes between versions, so check its README.
+
+## Develop
+
+```sh
+pnpm install
+pnpm tauri dev
+```

@@ -18,11 +18,25 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["macos-private-api"] }
 tauri-plugin-opener = "2"
+tauri-plugin-global-shortcut = "2"
+sysinfo = "0.39"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# NOTE: pin `windows` to the same major/minor Tauri itself uses (see `cargo tree -i windows`).
+# Tauri 2.12 re-exports `windows::Win32::Foundation::HWND` from 0.62, so a different version
+# here would produce two distinct HWND types and the calls in overlay.rs would not typecheck.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSResponder"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
