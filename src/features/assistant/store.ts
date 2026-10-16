@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { GridPoint } from "../../lib/schemas";
+import type { PetActivity } from "../pet/state";
 
 export type CursorMode = "docked" | "following" | "pinned";
 
@@ -27,6 +28,7 @@ type AssistantState = {
   followMouse: boolean;
   cursorVisible: boolean;
   talking: boolean;
+  activity: PetActivity;
   history: ChatMessage[];
   pending: PendingConfirmation | null;
   setOpen: (open: boolean) => void;
@@ -40,6 +42,7 @@ type AssistantState = {
   toggleFollowMouse: () => void;
   toggleCursorVisible: () => void;
   setTalking: (talking: boolean) => void;
+  setActivity: (activity: PetActivity) => void;
   stopComputerControl: () => void;
   setHistory: (history: ChatMessage[]) => void;
   setPending: (pending: PendingConfirmation | null) => void;
@@ -57,6 +60,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   followMouse: false,
   cursorVisible: true,
   talking: false,
+  activity: "idle",
   history: [],
   pending: null,
   setOpen: (open) =>
@@ -117,6 +121,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
       cursorVisible: !state.cursorVisible,
     })),
   setTalking: (talking) => set({ talking }),
+  setActivity: (activity) => set({ activity }),
   stopComputerControl: () =>
     set((state) => {
       if (state.pending) {

@@ -55,7 +55,12 @@ export async function askAssistant(prompt: string): Promise<string> {
     { role: "user", content: prompt },
   ];
 
+  let failed = false;
+
   try {
+    // Set once here; `runTool` owns the states in between, and the `finally` below
+    // owns the terminal one.
+    useAssistantStore.getState().setActivity("thinking");
     for (let round = 0; round < MAX_TOOL_ROUNDS; round += 1) {
       if (controller.signal.aborted) {
         return "Stopped";
@@ -103,6 +108,7 @@ export async function askAssistant(prompt: string): Promise<string> {
 
     return "I couldn't finish that within a reasonable number of steps.";
   } catch (error) {
+    failed = true;
     if (controller.signal.aborted) {
       return "Stopped";
     }
@@ -110,6 +116,12 @@ export async function askAssistant(prompt: string): Promise<string> {
   } finally {
     if (activeAbortController === controller) {
       activeAbortController = null;
+      // `controller.signal.aborted` covers all five in-loop "Stopped" returns and the
+      // abort-throw; `failed` adds the network throw. The guard matters: line 44 aborts
+      // a superseded run, whose `finally` must not overwrite the run that replaced it.
+      useAssistantStore
+        .getState()
+        .setActivity(controller.signal.aborted || failed ? "error" : "idle");
     }
   }
 }

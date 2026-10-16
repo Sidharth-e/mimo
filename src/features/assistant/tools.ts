@@ -416,16 +416,28 @@ export async function runTool(
   if (!tool) return { result: `unknown tool: ${name}` };
 
   try {
+    useAssistantStore.getState().setActivity("acting");
     if (tool.controlsComputer) {
       const description = tool.describe(args);
       if (isImportantAction(tool.name, args, description)) {
         const approved = await requestApproval(description);
-        if (!approved) return { result: "the user denied this action" };
+        if (!approved) {
+          useAssistantStore.getState().setActivity("thinking");
+          return { result: "the user denied this action" };
+        }
       }
       await setInteractive(false);
     }
-    return await tool.run(args);
+
+    // `tool.run` is awaited into a named result rather than returned directly, so the
+    // resting state lands *after* the tool finishes. Setting it before the call would
+    // overwrite "acting" before the tool had executed, and the pet would never show
+    // `working` at all — spec §10.2 row 1.
+    const outcome = await tool.run(args);
+    useAssistantStore.getState().setActivity("thinking");
+    return outcome;
   } catch (error) {
+    useAssistantStore.getState().setActivity("error");
     const message = error instanceof Error ? error.message : String(error);
     return { result: `error: ${message}` };
   }
