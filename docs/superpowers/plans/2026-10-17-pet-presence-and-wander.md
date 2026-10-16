@@ -286,7 +286,7 @@ Replaces the derivation that makes `travelling` true for one render per target c
 **Interfaces:**
 - Consumes: `legDurationMs`, `facingFor` from `./presence` (Task 1).
 - Produces:
-  - `resolveLocomotion(args: { mode: CursorMode; pointer: GridPoint | null; liveCursor: GridPoint | null }): { target: GridPoint }` — `Locomotion` loses two fields and the function loses `previous` (nothing else read it); `clampPoint`, `clampAxis`, `GRID_MAX` and `TRAVEL_EPSILON` keep their current exports (the last two are imported by `presence.ts`).
+  - `resolveLocomotion(args: { mode: CursorMode; pointer: GridPoint | null; liveCursor: GridPoint | null; home?: GridPoint }): { target: GridPoint }` — the `Locomotion` type loses `travelling` and `facesLeft`, and the function loses `previous` (nothing else read it; the resolution and clamping stay exactly as they are). **Keep the existing optional `home?: GridPoint`** — it is already in the signature and is not this task's to remove. `clampPoint`, `clampAxis`, `GRID_MAX` and `TRAVEL_EPSILON` keep their current exports (the last two are imported by `presence.ts`).
   - `useLegs(target: GridPoint, opts: { reducedMotion: boolean; measure: () => GridPoint | null }): { travelling: boolean; durationMs: number; facesLeft: boolean; target: GridPoint; cancel: () => void }`
   - `measure` is Pet's own function (§Task 4 step 3) returning the rig's current anchor in grid units, or `null`.
 
