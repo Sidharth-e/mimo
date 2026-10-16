@@ -65,15 +65,20 @@ export function Pet() {
     previousTone.current = tone;
   }, [target.x, target.y, tone]);
 
-  // `spent` holds a one-shot that has already played, and it clears when that
-  // one-shot's *trigger* falls — NOT when the ladder falls through, because the
-  // ladder falls through precisely *because* of the suppression. Clearing on the
-  // fall-through restarts the animation and replays the one-shot for as long as
-  // the trigger holds: greet would re-run about three times across `talking`'s
-  // 3000ms instead of once, and a persistent `activity === "error"` would stutter
-  // slump every 2440ms — the exact failure `suppress` exists to prevent (spec §10.3).
-  // Returning `prev` unchanged while the trigger is still live is also what stops
-  // this effect from re-running itself.
+  // `spent` holds a one-shot that has already played, and it clears when that one-shot's
+  // *trigger* falls — NOT when the ladder falls through, because the ladder falls through
+  // precisely *because* of the suppression, so clearing it there hands the suppressed name
+  // straight back. What that costs depends on where the fall-through landed. On a *different*
+  // name — greet falling through to idle, or an error slump to idle on a machine that is not
+  // hot — the class changes on the way back, and a changed `animation-name` starts a fresh
+  // animation, so the one-shot replays for as long as its trigger holds: greet twice across
+  // `talking`'s 3000ms rather than once (greet is 2 × 700ms), and a persistent
+  // `activity === "error"` restarts slump every 2440ms. On the *same* name — the hot slump,
+  // which the ladder returns with or without `spent` — the class never changes and a finished
+  // finite animation does not restart, so nothing replays there.
+  // The effect cannot re-run itself whatever it returns: its deps are `[talking, activity,
+  // tone]` and `setSpent` moves none of them, so `return prev` is React's bail-out on an
+  // unchanged value, not a guard against a loop.
   useEffect(() => {
     setSpent((prev) => {
       if (prev === "greet" && talking) return prev;
@@ -94,10 +99,11 @@ export function Pet() {
   return (
     // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
     // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
-    // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` puts 114px of a 156px
-    // pet below the window's bottom edge. Only the head shows, at rest, on any real display,
-    // because `fit_to_primary_monitor` sizes the window to the monitor. `PointerCursor` got
-    // away with the same anchor only by being 40px tall.
+    // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` drops `0.95·H + 156 − H`
+    // below the window's bottom edge: 114px of a 156px pet at this machine's ~832px-tall
+    // viewport, and most of the pet at any viewport under 3120px tall. Only the head shows, at
+    // rest, because `fit_to_primary_monitor` sizes the window to the monitor. `PointerCursor`
+    // got away with the same anchor only by being 40px tall.
     // Rejected alternatives, recorded so they are not re-proposed: raising `HOME_POINT.y`
     // fixes the home case alone and leaves the pet clipped whenever the pointer itself is
     // low, in both `follow` and `point_at`; `-translate-y-1/2` (centre anchor) still clips
@@ -120,6 +126,12 @@ export function Pet() {
       // without touching `resolveLocomotion`, whose output stays a clean grid coordinate.
       // `clamp()` resolves rather than failing even if min exceeds max on a window narrower
       // than the pet, so there is no invalid-value branch to handle.
+      // The cost, recorded because "in every mode" is untrue inside the clamp's bands: `--y`
+      // is pinned across the top `PET_HEIGHT` px of the viewport and `--x` across the outer
+      // `PET_WIDTH / 2` px each side — on this machine's ~1280×832 viewport that is y ≤ 187.5
+      // grid, and x ≤ 56.25 or x ≥ 943.75. Inside those bands the pet stops moving while the
+      // coordinate it follows sits above its head or just off its flank, so `travelling` keeps
+      // it running on the spot. That is the accepted price of never losing the indicator.
       style={{
         "--x": `clamp(${PET_WIDTH / 2}px, ${target.x / 10}%, calc(100% - ${PET_WIDTH / 2}px))`,
         "--y": `clamp(${PET_HEIGHT}px, ${target.y / 10}%, 100%)`,
@@ -131,9 +143,10 @@ export function Pet() {
         flip={facesLeft}
         // Report only a spent *one-shot*. `slump` is finite on both of its branches,
         // but the hot-machine branch is a steady state (§10.4), so reporting it would
-        // set `spent` to "slump" while `choice.oneShot` stays false — the clearing
-        // effect above never re-runs, and the stale suppress then swallows the next
-        // error's slump entrance until some other one-shot happens to play.
+        // set `spent` to "slump" while `choice.oneShot` stays false — and the clearing
+        // effect above only re-runs when `talking`, `activity` or `tone` changes, so the
+        // stale suppress would hold while `activity === "error"` and swallow that error's
+        // slump entrance. It clears through those guards, not by another one-shot playing.
         onAnimationEnd={() => {
           if (choice.oneShot) setSpent(choice.name);
         }}

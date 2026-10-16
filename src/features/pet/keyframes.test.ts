@@ -81,7 +81,7 @@ describe("iteration counts", () => {
 
   it("honours a declared iteration count", () => {
     expect(css).toContain(
-      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2",
+      "animation: pet-anim-greet calc(700ms * var(--pet-slowdown, 1)) step-end 2 forwards",
     );
   });
 });

@@ -48,8 +48,19 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
     ).join("\n");
 
+    // A *finite* animation must hold its last keyframe, so the finite branch carries
+    // `forwards`. Without it the shorthand resets `animation-fill-mode` to `none`, and when
+    // the animation ends the element reverts to `background-position`'s initial value,
+    // `0% 0%` — cell (row 0, column 0), which is the `idle` row's *first frame*. Nothing
+    // else in the sheet sets `background-position`, so the revert is to that cell and not to
+    // any pose. The hot-machine slump (§10.4) is where it shows: `slump` is finite, the class
+    // does not change while the tone holds, and a finished animation does not restart — so
+    // the pet would *stand up*, motionless, instead of slumping where it is. Infinite loops
+    // never finish, so they take no fill and their emitted string is unchanged.
+    const fill = animation.iterations === undefined ? "" : " forwards";
+
     rules.push(`.${animationClassName(name)} {
-  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"};
+  animation: ${animationClassName(name)} calc(${animation.loopMs}ms * var(--pet-slowdown, 1)) step-end ${animation.iterations ?? "infinite"}${fill};
 }
 
 @keyframes ${animationClassName(name)} {

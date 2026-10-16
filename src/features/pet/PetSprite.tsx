@@ -20,8 +20,12 @@ export function PetSprite({
   flip: boolean;
   onAnimationEnd?: () => void;
 }) {
-  // A pet that does not declare the chosen animation idles instead of rendering an
-  // empty background. `animationAt` is the boundary.
+  // A pet that does not declare the chosen animation idles instead of sitting frozen on a
+  // static frame. The fallback is not about avoiding a blank box — an undeclared id yields a
+  // class with no rule, so the element falls back to `background-position`'s initial value,
+  // cell (row 0, column 0), which is a perfectly valid frame — but about keeping the pet
+  // *looping*: without it the pet holds that one cell instead of breathing. `animationAt` is
+  // the boundary.
   const resolved = animationAt(pet, animation) ? animation : IDLE_FALLBACK;
 
   return (
