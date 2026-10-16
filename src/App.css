@@ -91,14 +91,11 @@ body {
   background: rgb(var(--void) / var(--panel-opacity));
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.45);
   transition: background-color 160ms ease, border-color 160ms ease;
+  cursor: grab;
 }
 
-/* Edit mode: the dashed ring is the universal "this thing is movable" vernacular, and it
-   costs no colour. */
-.panel.is-editing {
-  --panel-opacity: 0.94;
-  border-color: rgb(127 150 179 / 0.6);
-  border-style: dashed;
+.panel:active {
+  cursor: grabbing;
 }
 
 /* ------------------------------------------------------------------ gauge */
@@ -223,31 +220,10 @@ body {
   transition: width 400ms ease, background-color 200ms ease;
 }
 
-/* ------------------------------------------------------------- edit hint */
-
-/* Always in the DOM, faded rather than removed, so toggling edit mode never reflows the
-   panel under the user's cursor mid-drag. */
-.hint {
-  position: absolute;
-  inset: auto 0 7px;
-  margin: 0;
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  text-align: center;
-  color: var(--ink-quiet);
-  opacity: 0;
-  transition: opacity 160ms ease;
-}
-
-.panel.is-editing .hint {
-  opacity: 1;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .gauge-fill,
   .metric-meter-fill,
-  .panel,
-  .hint {
+  .panel {
     transition: none;
   }
 }

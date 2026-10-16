@@ -1,6 +1,5 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import "./App.css";
 
@@ -112,7 +111,6 @@ function Metric({
 
 function App() {
   const [stats, setStats] = useState<SystemStats | null>(null);
-  const [editing, setEditing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -135,13 +133,6 @@ function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const pending = listen<boolean>("overlay:edit-mode", (event) => {
-      setEditing(event.payload);
-    });
-    return () => void pending.then((unlisten) => unlisten());
-  }, []);
-
   const cpu = stats?.cpuUsage ?? 0;
   const hasStats = stats !== null;
   const memoryPercent =
@@ -149,14 +140,12 @@ function App() {
   const temperature = stats?.temperature ?? null;
 
   const startDragging = (event: MouseEvent) => {
-    // In click-through mode the OS swallows these events entirely, so this is only
-    // reachable in edit mode; the guard keeps that from depending on the platform.
-    if (!editing || event.button !== 0) return;
+    if (event.button !== 0) return;
     void getCurrentWindow().startDragging();
   };
 
   return (
-    <main className={`panel${editing ? " is-editing" : ""}`} onMouseDown={startDragging}>
+    <main className="panel" onMouseDown={startDragging}>
       <Gauge percent={cpu} tone={toneFor(cpu, WARN_PERCENT, HOT_PERCENT)} />
 
       <div className="metrics">
@@ -180,8 +169,6 @@ function App() {
           }
         />
       </div>
-
-      <p className="hint">drag to move, then ctrl+shift+o to lock</p>
     </main>
   );
 }
