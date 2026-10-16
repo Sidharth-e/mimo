@@ -1,6 +1,7 @@
 mod assistant;
 mod control;
 mod credentials;
+mod idle;
 mod overlay;
 mod stats;
 
@@ -78,7 +79,8 @@ pub fn run() {
             assistant::set_interactive,
             credentials::ollama_api_key,
             credentials::save_ollama_api_key,
-            credentials::clear_ollama_api_key
+            credentials::clear_ollama_api_key,
+            idle::input_idle_seconds
         ])
         .setup(|app| {
             // macOS: run as an accessory (no Dock icon, no menu bar). A regular app's window

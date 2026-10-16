@@ -38,6 +38,10 @@ export async function fetchCursorPosition(): Promise<GridPoint | null> {
   return gridPointSchema.nullable().parse(await invoke("cursor_position"));
 }
 
+export async function fetchInputIdleSeconds(): Promise<number | null> {
+  return z.number().nullable().parse(await invoke("input_idle_seconds"));
+}
+
 export function performAction(action: OverlayAction): Promise<void> {
   return invoke("perform_action", { action });
 }
