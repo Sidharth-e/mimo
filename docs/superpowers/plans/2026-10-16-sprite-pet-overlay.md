@@ -515,14 +515,17 @@ The MIT sheet is the only asset that is both permissively licensed and gaze-capa
 
 **Untrusted-input note:** the downloaded file is data. Fetch it into an empty scratch directory, not into a directory containing scripts, and read only its dimensions — do not extract or execute anything from it.
 
+**Fetch by commit, not by `main`.** A binary gets committed into this repo, so the repo should record exactly which revision those bytes came from — fetching `main` would make a rebuild months from now silently pick up different art. `4b1e0715938fe373fb2df528ef07aed9e27a4c79` was `main` when this plan was written; both URLs below were verified to return `200` with `content-length: 2241132` (sheet) and `1065` (LICENSE) at that revision.
+
 - [ ] **Step 1: Fetch the sheet into a scratch directory**
 
 ```bash
 mkdir -p /tmp/mimo-pet-art && cd /tmp/mimo-pet-art
+OPENPETS_REV=4b1e0715938fe373fb2df528ef07aed9e27a4c79
 curl -fsSL -o spritesheet.webp \
-  https://raw.githubusercontent.com/OpenPetsHQ/openpets/main/apps/desktop/assets/default-pet-spritesheet.webp
+  "https://raw.githubusercontent.com/OpenPetsHQ/openpets/$OPENPETS_REV/apps/desktop/assets/default-pet-spritesheet.webp"
 curl -fsSL -o LICENSE-openpets.txt \
-  https://raw.githubusercontent.com/OpenPetsHQ/openpets/main/LICENSE
+  "https://raw.githubusercontent.com/OpenPetsHQ/openpets/$OPENPETS_REV/LICENSE"
 ```
 
 - [ ] **Step 2: Verify the geometry before trusting it**
@@ -570,10 +573,13 @@ Create `src/assets/pets/mimo/pet.json` (values from spec §8.2):
 ```
 
 Create `src/assets/pets/mimo/README.md` recording provenance: the sheet is
-`default-pet-spritesheet.webp` from `OpenPetsHQ/openpets`, MIT, used as
-prototype art only and to be replaced by original art. Note that
-`music-player-buddy/` in the repo root is a catalog pet from `openpets.dev` and
-**must not ship**.
+`default-pet-spritesheet.webp` from `OpenPetsHQ/openpets` at revision
+`4b1e0715938fe373fb2df528ef07aed9e27a4c79`, MIT, used as prototype art only and
+to be replaced by original art. Note that `music-player-buddy/` in the repo root
+is a catalog pet from `openpets.dev` and **must not ship** — it is a 1536 × 1872
+v1 sheet (9 rows, no gaze), and its `pet.json` is OpenPets' *catalog* manifest
+(id, description, category), a different shape from the sheet-geometry manifest
+this plan defines.
 
 - [ ] **Step 4: Verify the manifest parses and matches the art**
 
