@@ -321,11 +321,12 @@ Turns a manifest into CSS. This is the only place that knows what a sprite sheet
 
 - **Scaling needs no sheet height.** `background-size: calc(<columns × frameWidth>px * var(--pet-scale)) auto` — `auto` derives the height from the image's own aspect ratio, so the manifest never has to declare how many rows the sheet has. Positions use the same factor: `calc(-<frameWidth>px * var(--pet-scale) * <column>)`.
 - **Stepping needs `step-end`, not `steps(N)`.** Emit `frames` keyframe selectors at `i/frames × 100%` for `i = 0 … frames-1`, and give the animation `animation-timing-function: step-end`. Each interval then holds the frame that opened it, so the final keyframe's value fills forward to the end of the animation — which is the closing hold the last frame needs *while the animation runs*. `steps(N)` on evenly spaced keyframes would hold each frame for the *next* interval instead and drop the last frame entirely.
-- **Every animated class rule states where the sprite rests, and this is not a nicety.** Give each animated `pet-anim-*` rule a static `background-position` set to that animation's **last** frame, alongside its `animation` shorthand. That property is what the element shows whenever the animation is not driving it, which happens on both branches:
-  - A **finite** animation (`greet`, `alert`, `slump`) ends. `animation-fill-mode` governs what happens then, and the `animation` shorthand resets it to `none`. With `none` the element reverts to `background-position`'s *cascaded* value — so if the rule sets none, that is the initial `0% 0%`, cell (row 0, column 0), i.e. the `idle` row's first frame: a finished slump **stands the pet up** and leaves it there, because the class never changes while the tone holds and a finished animation does not restart. `animation-fill-mode: forwards` does **not** repair this on its own, and that is the trap: with no explicit `100%` keyframe the UA *synthesizes* `to` from that same cascaded value, so `forwards` holds exactly what `none` reverts to — a behaviourally inert change. Setting the value in the rule fixes the hold *and* becomes the synthesized `to`.
-  - An **infinite** animation crosses `100%` once per lap, and the synthesized `to` is what it shows at that instant before restarting at `0%`. Left unset that is cell (0,0), so a `runRight` pet flashes the `idle` row's first frame once per lap; set to the last frame, the value at `100%` stays in the animation's own rows and the boundary is invisible.
-  
-  One consequence is a rule about the *art*, not the code, so state it plainly: **a finite animation holds its last frame, so its row must end on the pose the design wants held.** The prototype sheet's slump row is a slump-*and-recover* arc whose last frame is upright again, so the manifest declares `slump` over its first five frames — ending on the deepest slump — rather than all eight; see Task 3. Anyone swapping in original art must either end the row on the held pose or trim `frames` to it.
+- **Every clocked animated class rule states where the sprite rests, and this is not a nicety.** Give each clocked `pet-anim-*` rule a static `background-position` set to that animation's **last** frame, alongside its `animation` shorthand. That property is what the element shows whenever the animation is not driving it:
+  - A **finite** animation (`greet`, `alert`, `slump`) ends. `animation-fill-mode` governs what happens then, and the `animation` shorthand resets it to `none`. With `none` the element reverts to `background-position`'s *cascaded* value — so if the rule sets none, that is the initial `0% 0%`, cell (row 0, column 0), i.e. the `idle` row's first frame: a finished slump **stands the pet up** and leaves it there, because the class never changes while the tone holds and a finished animation does not restart. `animation-fill-mode: forwards` does **not** repair this on its own, and that is the trap: with no explicit `100%` keyframe the UA *synthesizes* `to` from that same cascaded value, so `forwards` holds exactly what `none` reverts to — a behaviourally inert change, and measured as one. Setting the value in the rule fixes the hold, and it agrees with the last interval rather than fighting it: `step-end` already holds frame `frames-1` from `(frames-1)/frames` through `100%`, so the pose does not change as the animation ends.
+  - An **infinite** animation needs no repair at the boundary, and the distinction is worth stating because the declaration *looks* like a boundary fix. The synthesized `to` is never instantiated for an infinite animation: at the iteration boundary the animation has already advanced to the next iteration's progress `0`, which is that animation's own frame 0 with or without the declaration — measured in a headless engine, where the loop boundary shows the next lap's frame 0 either way. What the declaration buys there is narrower and still worth having: any state where nothing drives the element shows a pose from that animation's *own* row rather than the initial cell (0,0).
+  - The `loopMs: 0` branch is the **exception**, and correctly so — it pins frame `0`, not the last frame, because a zero-length loop's frame is chosen externally rather than by the clock.
+
+  One consequence is a rule about the *art*, not the code, so state it plainly: **a finite animation rests on its last frame, so its row must end on the pose the design wants held.** The prototype sheet's slump row is a slump-*and-recover* arc whose last frame is upright again, so the manifest declares `slump` over its first five frames — ending on the deepest slump — rather than all eight; see Task 3. Anyone swapping in original art must either end the row on the held pose or trim `frames` to it. Note that trimming changes the *cadence* if `loopMs` is left alone: row 5's eight frames at 1220ms is 152.5ms/frame, five frames at 1220ms is 244ms/frame. That is a pace judgement for a human (Step 6), not something this plan should decide — keeping 1220 lengthens the gesture, and 762 keeps the artist's per-frame timing.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -429,9 +430,11 @@ describe("iteration counts", () => {
 describe("the resting frame", () => {
   it("rests an infinite animation in its own rows, not on cell (0,0)", () => {
     // `gaze` is 16 frames of row 9, so its last frame is index 15: row 9 + floor(15/8) =
-    // row 10, column 15 % 8 = 7. The load-bearing term is the *y* one — this value is what
-    // the UA synthesizes as `to`, so it is what a lap shows at the instant it crosses 100%.
-    // Unset, it is cell (0,0): the idle row's first frame, flashed once per lap.
+    // row 10, column 15 % 8 = 7. The load-bearing term is the *y* one — the resting position
+    // must stay in gaze's own rows. This is not about the loop boundary: the synthesized `to`
+    // is never instantiated for an infinite animation, because at the boundary the iteration
+    // has already advanced to progress 0, which is the row's frame 0 either way. What it pins
+    // is that an element nothing is driving shows a pose from this animation's row.
     expect(css).toContain(
       ".pet-anim-gaze {\n  background-position: calc(-192px * var(--pet-scale) * 7) calc(-208px * var(--pet-scale) * 10);",
     );
@@ -545,25 +548,27 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
     ).join("\n");
 
-    // Every animated class rule states where the sprite *rests*: a static
-    // `background-position` set to the animation's last frame. This is the same mechanism the
-    // clockless branch above already uses, and it is load-bearing twice over.
-    // (1) A finite animation ends, and the `animation` shorthand has reset
-    // `animation-fill-mode` to `none`, so the element reverts to `background-position`'s
-    // cascaded value. If this rule set none, that value is the initial `0% 0%` — cell
-    // (row 0, column 0), the `idle` row's first frame — so a finished slump would *stand the
-    // pet up*, motionless, and never restart, because the class does not change while the tone
-    // holds. `animation-fill-mode: forwards` does NOT fix this by itself: with no explicit 100%
-    // keyframe the UA synthesizes `to` from that same cascaded value, so `forwards` would hold
-    // exactly what `none` reverts to. Setting the value here is what makes the hold correct,
-    // and the synthesized `to` then agrees with it instead of with cell (0,0).
-    // (2) That synthesized `to` is also what an *infinite* loop shows at the instant it crosses
-    // 100% before restarting at 0%. Unset it is cell (0,0), so a `runRight` pet would flash the
-    // `idle` row's first frame once per lap; set to the last frame, the value at 100% stays in
-    // the animation's own rows and the boundary is invisible.
-    // So a finite animation only holds the pose the design wants if its *last* frame is that
-    // pose — which is why the manifest declares `slump` over its first five frames, ending on
-    // the deepest slump, rather than the full arc that recovers to upright (see Task 3).
+    // A *clocked* rule states where the sprite *rests*: a static `background-position` set to
+    // the animation's last frame. Without it a finished finite animation reverts to
+    // `background-position`'s cascaded value — the initial `0% 0%`, cell (row 0, column 0),
+    // the `idle` row's first frame — so the hot slump (§10.4) would stand the pet up,
+    // motionless and never restarting, because the class does not change while the tone holds.
+    // `animation-fill-mode: forwards` does not repair that, and that is the trap: with no
+    // explicit `100%` keyframe the UA *synthesizes* `to` from this same cascaded value, so
+    // `forwards` holds exactly what `none` reverts to — measured inert. Setting the value here
+    // is what makes the hold correct, and it agrees with the last interval rather than fighting
+    // it: `step-end` already holds frame N-1 from (N-1)/N through 100%, so the pose does not
+    // change as the animation ends.
+    // On an *infinite* rule this declaration is not a boundary fix, and it is worth saying so
+    // because it reads like one. The synthesized `to` is never instantiated there: at the
+    // iteration boundary the animation has already advanced to the next iteration's progress 0,
+    // which is the row's frame 0 with or without this line. Its value is instead that any state
+    // where nothing drives the element shows a pose from the animation's own row rather than
+    // the initial cell (0,0).
+    // Consequence for the art: a finite animation rests on its last frame, so its row must end
+    // on the held pose — hence `slump` declares five frames, ending on the deepest slump, not
+    // the row's eight that recover to upright (Task 3). The branch above is the exception: a
+    // `loopMs: 0` animation pins frame 0 instead, because its frame is chosen externally.
     const rest = position(pet, animation, animation.frames - 1);
 
     rules.push(`.${animationClassName(name)} {
@@ -1740,6 +1745,8 @@ That hold is the one place where a *finished* animation's behaviour is visible, 
 - **The row does not end on the slump.** Row 5 is a slump-*and-recover* arc, so if `slump` declares all eight frames the hold is frame 7 — upright again — and the pet plays the full arc and then freezes **sitting up**. Same visible symptom, different cause; the fix is the manifest's `frames: 5` (Task 3).
 
 An earlier draft of this step asserted the pet "holds its final pose" without naming *which* pose, and diagnosed the failure as a missing `forwards`. Those two ambiguities are what hid this defect through three fix rounds — hence asking specifically for the **deepest** slumped pose and naming both causes.
+
+**While you are looking at the slump, judge its pace — that is the one thing here no reasoning can settle.** `frames` was trimmed from 8 to 5 to move the hold onto the deepest slump, and `loopMs` was deliberately left at 1220ms rather than scaled with it, so the descent now runs at 244ms/frame where the artist drew 152.5ms/frame. Keeping 1220 lengthens the whole gesture (2 × 1220ms before the hold); setting `loopMs` to 762 restores the per-frame timing. Neither is wrong, and it is an eye judgement about whether the slump reads as languid or as sluggish — but it is a *changed* pace, so it should not pass unremarked. If it reads wrong, it is one number in `pet.json`.
 
 Finally, verify reduced motion: System Settings → Accessibility → Display → **Reduce motion** on. Expected: the pet keeps idling (it is the one element carved out of the global kill rule) but **stays at home** — `⌃⌥F` and `⌃⌥P` no longer move it. Turn it back off.
 

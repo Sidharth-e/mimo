@@ -48,20 +48,27 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
       (_, index) => `  ${selector(index, animation.frames)} { background-position: ${position(pet, animation, index)}; }`,
     ).join("\n");
 
-    // Every animated class rule states where the sprite *rests*: a static
-    // `background-position` set to the animation's last frame. Without it a finished finite
-    // animation reverts to `background-position`'s cascaded value — the initial `0% 0%`, cell
-    // (row 0, column 0), the `idle` row's first frame — so the hot slump (§10.4) would stand
-    // the pet up, motionless and never restarting, because the class does not change while the
-    // tone holds. `animation-fill-mode: forwards` does not repair that, and that is the trap:
-    // with no explicit `100%` keyframe the UA *synthesizes* `to` from this same cascaded value,
-    // so `forwards` holds exactly what `none` reverts to — behaviourally inert. Setting the
-    // value here is what makes the hold correct. It also fixes the infinite case: that
-    // synthesized `to` is what a lap shows at the instant it crosses `100%`, so unset, a
-    // `runRight` pet flashes the `idle` row's first frame once per lap. Consequence for the
-    // art: a finite animation holds its last frame, so its row must end on the held pose —
-    // hence `slump` declares five frames, ending on the deepest slump, not the row's eight
-    // that recover to upright (Task 3).
+    // A *clocked* rule states where the sprite *rests*: a static `background-position` set to
+    // the animation's last frame. Without it a finished finite animation reverts to
+    // `background-position`'s cascaded value — the initial `0% 0%`, cell (row 0, column 0),
+    // the `idle` row's first frame — so the hot slump (§10.4) would stand the pet up,
+    // motionless and never restarting, because the class does not change while the tone holds.
+    // `animation-fill-mode: forwards` does not repair that, and that is the trap: with no
+    // explicit `100%` keyframe the UA *synthesizes* `to` from this same cascaded value, so
+    // `forwards` holds exactly what `none` reverts to — measured inert. Setting the value here
+    // is what makes the hold correct, and it agrees with the last interval rather than fighting
+    // it: `step-end` already holds frame N-1 from (N-1)/N through 100%, so the pose does not
+    // change as the animation ends.
+    // On an *infinite* rule this declaration is not a boundary fix, and it is worth saying so
+    // because it reads like one. The synthesized `to` is never instantiated there: at the
+    // iteration boundary the animation has already advanced to the next iteration's progress 0,
+    // which is the row's frame 0 with or without this line. Its value is instead that any state
+    // where nothing drives the element shows a pose from the animation's own row rather than
+    // the initial cell (0,0).
+    // Consequence for the art: a finite animation rests on its last frame, so its row must end
+    // on the held pose — hence `slump` declares five frames, ending on the deepest slump, not
+    // the row's eight that recover to upright (Task 3). The branch above is the exception: a
+    // `loopMs: 0` animation pins frame 0 instead, because its frame is chosen externally.
     const rest = position(pet, animation, animation.frames - 1);
 
     rules.push(`.${animationClassName(name)} {

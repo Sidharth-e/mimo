@@ -275,7 +275,7 @@ pet/
     "runLeft":  { "row": 2, "frames": 8, "loopMs": 1060 },
     "greet":    { "row": 3, "frames": 4, "loopMs": 700,  "iterations": 2 },
     "alert":    { "row": 4, "frames": 5, "loopMs": 840,  "iterations": 2 },
-    "slump":    { "row": 5, "frames": 8, "loopMs": 1220, "iterations": 2 },
+    "slump":    { "row": 5, "frames": 5, "loopMs": 1220, "iterations": 2 },
     "waiting":  { "row": 6, "frames": 6, "loopMs": 1100 },
     "working":  { "row": 7, "frames": 6, "loopMs": 820 },
     "thinking": { "row": 8, "frames": 6, "loopMs": 1030 }
@@ -287,6 +287,20 @@ Note the animation **keys are mimo's vocabulary**, not OpenPets'. A pet author
 names their own rows; the code looks up the intention it needs and a missing
 intention falls back to `idle`. That fallback is what makes a two-row pet
 possible and keeps art swap honest.
+
+**A finite animation — one that declares `iterations` — rests on its last
+frame, so its row must *end* on the pose the design wants held.** Three of the
+keys above are finite, and exactly one of them is a *steady state*: §10.4 has the
+hot pet slump where it is and stay there, so `slump` must hold the slumped pose
+rather than recover. The prototype sheet's row 5 is drawn as a *slump and
+recover* arc — upright, lowering, deepest slump at frame 4, rising, upright again
+at frame 7 — so declaring all eight frames would end the animation on the pose
+the arc recovered *to* and stand the pet back up. Five frames ends it on the
+deepest slump. This is a rule about the art, not the code, and it is cheapest to
+honour when the row is drawn: an author either ends the row on the held pose or
+trims `frames` to it. (`greet` and `alert` are also finite, but they are
+entrances — the state machine falls through to a different animation the moment
+they end, so what they rest on is not visible.)
 
 **Frames are addressed row-major across the grid.** An animation starts at `row`
 and continues into the row below whenever it runs past `columns` (8). Every

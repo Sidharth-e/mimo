@@ -95,9 +95,11 @@ describe("iteration counts", () => {
 describe("the resting frame", () => {
   it("rests an infinite animation in its own rows, not on cell (0,0)", () => {
     // `gaze` is 16 frames of row 9, so its last frame is index 15: row 10, column 7. The
-    // load-bearing term is the *y* one — this position is the value the UA synthesizes as
-    // `to`, so it is what a lap shows at the instant it crosses 100%; unset, that is cell
-    // (0,0), the idle row's first frame, flashed once per lap.
+    // load-bearing term is the *y* one — the resting position must stay in gaze's own rows.
+    // This is not about the loop boundary: the synthesized `to` is never instantiated for an
+    // infinite animation, because at the boundary the iteration has already advanced to
+    // progress 0, which is the row's frame 0 either way. What it pins is that an element
+    // nothing is driving shows a pose from this animation's row rather than cell (0,0).
     expect(css).toContain(
       ".pet-anim-gaze {\n  background-position: calc(-192px * var(--pet-scale) * 7) calc(-208px * var(--pet-scale) * 10);",
     );
