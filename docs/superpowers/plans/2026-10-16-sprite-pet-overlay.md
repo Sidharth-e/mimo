@@ -416,7 +416,7 @@ describe("animationClassName", () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `npm test src/features/pet/keyframes.test.ts`
+Run: `pnpm test src/features/pet/keyframes.test.ts`
 Expected: FAIL — `Cannot find module './keyframes'`.
 
 - [ ] **Step 3: Implement `src/features/pet/keyframes.ts`**
@@ -495,7 +495,7 @@ Three things to notice in that block:
 
 - [ ] **Step 4: Run the test to verify it passes**
 
-Run: `npm test src/features/pet/keyframes.test.ts`
+Run: `pnpm test src/features/pet/keyframes.test.ts`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -637,7 +637,7 @@ git commit -m "feat: bundle the MIT default pet sheet and manifest"
 
 ### Task 4: The tone aggregate
 
-The pet and the panel must not compute tone separately (spec §10.1). This extracts the aggregate that `Hud.tsx` currently computes inline, so both call one function.
+There is one tone module and one set of thresholds (spec §10.1), and the pet needs a single verdict across all three axes. This adds that aggregate to the existing module. It is **not** an extraction from `Hud.tsx` — the panel computes each axis independently and keeps doing so, because its gauges genuinely differ per axis.
 
 **Files:**
 - Modify: `src/features/hud/tone.ts`
@@ -682,7 +682,7 @@ describe("aggregateTone", () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `npm test src/features/hud/tone.test.ts`
+Run: `pnpm test src/features/hud/tone.test.ts`
 Expected: FAIL — `aggregateTone is not a function`.
 
 - [ ] **Step 3: Implement `aggregateTone` in `src/features/hud/tone.ts`**
@@ -712,7 +712,7 @@ export function aggregateTone(stats: SystemStats | undefined): Tone {
 
 Add the `SystemStats` import to the file's imports.
 
-`Hud.tsx` needs no change here — it already computes each axis independently, and those per-gauge tones legitimately differ. It reads the shared function in Task 10, when it is reparented.
+`Hud.tsx` needs no change — here or in Task 10, which only reparents it and drops its drag affordance. It keeps its per-gauge `toneFor` calls, because cpu and memory are percentages while temperature is celsius, so the panel and the pet answer different questions. What they share is the thresholds and the `Tone` type, not the aggregate: a machine with a hot cpu and a cool case can legitimately show a warn panel beside a hot pet.
 
 - [ ] **Step 4: Run the test to verify it passes**
 
@@ -827,7 +827,7 @@ describe("clampPoint", () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `npm test src/features/pet/locomotion.test.ts`
+Run: `pnpm test src/features/pet/locomotion.test.ts`
 Expected: FAIL — `Cannot find module './locomotion'`.
 
 - [ ] **Step 3: Implement `src/features/pet/locomotion.ts`**
@@ -1017,7 +1017,7 @@ describe("one-shots fall through once they have played", () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `npm test src/features/pet/state.test.ts`
+Run: `pnpm test src/features/pet/state.test.ts`
 Expected: FAIL — `Cannot find module './state'`.
 
 - [ ] **Step 3: Implement `src/features/pet/state.ts`**
@@ -1127,7 +1127,7 @@ describe("activity", () => {
 
 - [ ] **Step 2: Run the test to verify it fails**
 
-Run: `npm test src/features/assistant/store.test.ts`
+Run: `pnpm test src/features/assistant/store.test.ts`
 Expected: FAIL — `activity` is `undefined`.
 
 - [ ] **Step 3: Add `activity` to the store**
@@ -1160,7 +1160,7 @@ In `src/features/assistant/agent.ts`, set `"thinking"` when the model request be
 
 - [ ] **Step 6: Verify the wiring by hand**
 
-Run: `npm run tauri dev`, press `Alt+Space`, ask something that triggers a computer-controlling tool.
+Run: `pnpm tauri dev`, press `Alt+Space`, ask something that triggers a computer-controlling tool.
 Expected: no crash, and the app behaves exactly as before — this task changes no visible behavior. The `activity` value is consumed in Task 8.
 
 - [ ] **Step 7: Commit**
@@ -1409,7 +1409,7 @@ while leaving `PointerCursor` in place for now, so the pet and the cursor are bo
 Run: `pnpm test`
 Expected: PASS.
 
-Run: `npm run tauri dev`
+Run: `pnpm tauri dev`
 Expected: a pet sitting at `HOME_POINT` (bottom-centre), cycling through its idle row — visibly breathing/looping, not a frozen frame. Then press `⌃⌥F` (follow) and confirm the pet tracks the mouse, switching to `runRight` while moving right and `runLeft` while moving left, and mirroring when it faces left.
 
 Then press `⌃⌥T` (talk test) and watch a full cycle. Expected: `greet` plays twice through and then the pet **settles back into idle** and keeps looping. It must **not** freeze on the last greet frame — that is the `suppress` wiring, and it is the single most likely thing to be wrong here.
@@ -1448,7 +1448,7 @@ Delete `src/features/assistant/PointerCursor.tsx` and its import and element fro
 - [ ] **Step 2: Verify every hotkey still has its meaning**
 
 Run: `pnpm test` — Expected: PASS.
-Run: `npm run tauri dev`, then:
+Run: `pnpm tauri dev`, then:
 - `⌃⌥P` (point here) → pet walks to the pointer and stays. This is the `point_at` path.
 - `⌃⌥F` (follow) → pet tracks the mouse.
 - `⌃⌥D` (go home) → pet returns to bottom-centre.
@@ -1517,7 +1517,7 @@ and use `` `${panelOnLeft ? "right-full mr-3" : "left-full ml-3"}` `` in place o
 - [ ] **Step 4: Verify by hand**
 
 Run: `pnpm test` — Expected: PASS.
-Run: `npm run tauri dev`, then:
+Run: `pnpm tauri dev`, then:
 - Default (`docked`): the panel sits beside the pet at bottom-centre and shows live cpu / mem / temp.
 - `⌃⌥F` or `⌃⌥P`: the panel disappears and only the pet travels.
 - `⌃⌥D`: the panel reappears with the pet at home.
@@ -1585,8 +1585,8 @@ Remove the now-unused `getCurrentWindow` and `ASSISTANT_LABEL` imports from this
 - [ ] **Step 4: Verify the app starts and the pet is intact**
 
 Run: `pnpm test` — Expected: PASS.
-Run: `npm run build` — Expected: `tsc` reports no unused-import or missing-symbol errors.
-Run: `npm run tauri dev`.
+Run: `pnpm build` — Expected: `tsc` reports no unused-import or missing-symbol errors.
+Run: `pnpm tauri dev`.
 Expected:
 - The app launches with **no panic** — in particular no `the 'overlay' window is declared in tauri.conf.json` panic, which is what a half-finished removal produces.
 - The pet idles at bottom-centre with the panel beside it.
