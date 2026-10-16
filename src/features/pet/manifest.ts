@@ -3,7 +3,7 @@ import { z } from "zod";
 export const petAnimationSchema = z.object({
   row: z.number().int().min(0),
   frames: z.number().int().min(1),
-  loopMs: z.number().int().min(1),
+  loopMs: z.number().int().min(0),
   iterations: z.number().int().min(1).optional(),
 });
 export type PetAnimation = z.infer<typeof petAnimationSchema>;
@@ -19,7 +19,7 @@ export const petManifestSchema = z.object({
 });
 export type PetManifest = z.infer<typeof petManifestSchema>;
 
-/** Animated when a requested animation is not declared by this pet. */
+/** Played when a requested animation is not declared by this pet. */
 export const IDLE_FALLBACK = "idle";
 
 export function parsePetManifest(json: unknown): PetManifest {

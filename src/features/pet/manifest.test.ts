@@ -11,13 +11,19 @@ const v2 = {
   animations: {
     idle: { row: 0, frames: 6, loopMs: 5500 },
     greet: { row: 3, frames: 4, loopMs: 700, iterations: 2 },
-    gaze: { row: 9, frames: 16, loopMs: 1000 },
+    gaze: { row: 9, frames: 16, loopMs: 0 },
   },
 };
 
 describe("parsePetManifest", () => {
   it("accepts a well-formed manifest", () => {
     expect(parsePetManifest(v2).animations.idle.frames).toBe(6);
+  });
+
+  it("accepts loopMs: 0, which is not clock-driven", () => {
+    const pet = parsePetManifest(v2);
+    expect(pet.animations.gaze.loopMs).toBe(0);
+    expect(pet.animations.gaze).toEqual({ row: 9, frames: 16, loopMs: 0 });
   });
 
   it("rejects frames: 0", () => {
