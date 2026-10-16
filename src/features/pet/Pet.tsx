@@ -401,10 +401,11 @@ export function Pet() {
 
   // `out` is the only phase that renders nothing: a pet that is *leaving* is still on screen (that
   // is the whole gesture), and one that is *arriving* has to be mounted at the outside position
-  // for the run in to have somewhere to start. **Task 7 turns this one statement into a
-  // conditional around the rig rather than an early return** — the bubble outlives the pet (spec
-  // §9, a message must never be lost to the latch) — so it stays one statement here rather than a
-  // split that task would have to unpick.
+  // for the run in to have somewhere to start. **Task 7 turns this one statement into a conditional
+  // around the rig rather than an early return** (spec §9: a message must never be lost to the
+  // latch). The bubble is rendered beside this component in `Assistant.tsx`, so this statement
+  // costs the rig and nothing else today; it stays one statement rather than a split that task
+  // would have to unpick.
   if (phase === "out") return null;
 
   // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
