@@ -9,6 +9,16 @@ const BUBBLE_TTL_MS = 20_000;
 // changes place.
 const BUBBLE_GAP_PX = 8;
 
+// `animate-bounce` lifts the bubble by a quarter of its own height — `translateY(-25%)` in the
+// shipped keyframes, held at 0% and 100% — and a transform is not part of the layout the fit test
+// below measures. A message placed with exactly the room above the pet's head to spare would
+// therefore spend the three seconds it is talking with its first quarter above the window's top
+// edge: five lines of a 400px box, silently. The lift counts as height as far as that edge is
+// concerned, and the allowance is **unconditional** rather than keyed on `talking`: a conditional
+// one would move the bubble between its two anchors every time a talk test started or ended, which
+// is a worse artefact than a message resting one line lower than it could have.
+const BOUNCE_LIFT_RATIO = 0.25;
+
 // The pet anchor, as CSS. The vertical half first, because that is the non-obvious one: `--y` is
 // the pet's **feet** — the rig anchors its *bottom* on the coordinate (`-translate-y-full`) — so
 // the distance from the window's bottom up to the head is `100% - var(--y)` plus the pet's own
@@ -21,16 +31,30 @@ const BUBBLE_GAP_PX = 8;
 // composes with it rather than re-deriving it. Both `100%`s resolve against the wrapper, which is
 // the viewport, which is what every `%` inside the pair resolves against too.
 //
-// `transitionDuration` is the second half of riding the pet rather than merely being near it: the
-// wrapper's pair holds the pet's *target*, and the rig is drawn moving towards it by transitioning
-// `top`/`left` over `--leg-ms`, so a bubble placed from the pair without the same transition would
-// jump to the destination on the render a leg begins and sit there until the pet caught up. The
-// class naming the two properties — `transition-[bottom,left] ease-out` — carries the rig's own
-// timing function, so the two move in lockstep; it is worn only while the bubble is *staying* at
-// this anchor, since a switch of anchors is a cut (see `riding` below).
+// This is the pet anchor's **position and nothing else**. The half that makes it a *ride* rather
+// than merely a place is `RIDE` below, and the split is deliberate rather than tidy.
 const PET_ANCHOR: React.CSSProperties = {
   bottom: `calc(100% - var(--y) + var(--pet-h) + ${BUBBLE_GAP_PX}px)`,
   left: "clamp(8px, calc(var(--x) - 130px), calc(100% - 268px))",
+};
+
+// Riding the pet, as **one value, because its two halves are only correct together**. The wrapper's
+// pair holds the pet's *target* and the rig is drawn moving towards it by transitioning `top`/`left`
+// over `--leg-ms`, so a bubble placed from the pair without the same transition would jump to the
+// destination on the render a leg begins and sit there until the pet caught up: the class names the
+// two properties and carries the rig's own timing function, and the inline duration says how long.
+//
+// **Either half without the other is the bug this pair exists to prevent.** A duration with no
+// property list is not "no transition": `transition-property`'s initial value is `all`, and nothing
+// in this stylesheet resets it — the built CSS carries only the declarations Tailwind emits for the
+// classes actually used, and the only reset is the reduced-motion `transition: none !important`. So
+// a duration left standing while the class comes off transitions *everything that changed*, which on
+// a switch of anchors is both coordinates **and** `transform` (`-translate-x-1/2` to none): the
+// bubble slides from the window's bottom centre up over the pet, over up to `MAX_LEG_MS`, which is
+// exactly the crossing `riding` below exists to prevent. Hence one object, consumed twice, so that
+// no later edit can set the duration without the property list.
+const RIDE = {
+  className: "transition-[bottom,left] ease-out",
   transitionDuration: "var(--leg-ms)",
 };
 
@@ -53,8 +77,13 @@ const PET_ANCHOR: React.CSSProperties = {
  * at `-BUBBLE_GAP_PX`: **the whole message off screen, at every message length**, because an empty
  * band is empty whatever is placed in it. The room above the head is therefore what has to be
  * tested, and only the bubble can test it — its text wraps inside a fixed 260px, so its height is
- * a fact about the message and about nothing else. When it fits it is §9's first anchor; when it
- * does not, §9's second, whose box is inside the window for any message under `100% - 112px` tall.
+ * a fact about the message and about nothing else. The test is `height · (1 + BOUNCE_LIFT_RATIO)`:
+ * the talking bounce lifts the box by a quarter of its own height, and a transform is invisible to
+ * layout, so a message placed flush with the room above the head would spend the three seconds it is
+ * talking with its first quarter above the window's top edge. When it fits it is §9's first anchor;
+ * when it does not, §9's second, whose box is inside the window for any message under `100% - 112px`
+ * tall — `(100% - 112px) / 1.25` while bouncing, i.e. 576px on this window, since that anchor is
+ * not reached through the fit test and so gets no allowance of its own.
  *
  * **What this does not claim, since the requirement it answers is absolute.** `bottom-28` is a
  * fixed 112px, so the window anchor's box spans from there up to `112px + height` — and a pet
@@ -110,18 +139,24 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
   }, [bubble]);
 
   // Whether the message hangs above the pet's head: `headroom` against the measured box, which is
-  // its height plus the gap. `bubble !== null` comes first so that these hooks settle on the window
-  // anchor while there is nothing on screen — the next message then appears where it belongs rather
-  // than sliding in from wherever the last one was. All of it is above the early return below,
-  // where hooks have to be.
+  // its height, the gap above the head, and the quarter the bounce lifts it by. `bubble !== null`
+  // comes first so that these hooks settle on the window anchor while there is nothing on screen —
+  // the next message then appears where it belongs rather than sliding in from wherever the last one
+  // was. All of it is above the early return below, where hooks have to be.
   const above =
-    bubble !== null && headroom !== null && height !== null && height + BUBBLE_GAP_PX <= headroom;
+    bubble !== null &&
+    headroom !== null &&
+    height !== null &&
+    height * (1 + BOUNCE_LIFT_RATIO) + BUBBLE_GAP_PX <= headroom;
 
   // A move *within* the pet anchor is a ride and wears the transition; a switch of anchors is a
-  // cut. Into the window anchor the class is absent anyway, so a bubble is never seen crossing the
-  // window on its way out; into the pet anchor it would otherwise be a diagonal slide from the
-  // window's bottom centre up to the head — over however many seconds the leg lasts (§5.3), and
-  // over the pet on the way.
+  // cut. Without this bit a switch *into* the pet anchor is a diagonal slide from the window's
+  // bottom centre up to the head — over however many seconds the leg lasts (§5.3), and over the pet
+  // on the way — and a switch out of it crosses the window backwards. Both are reachable: a pet
+  // returning to a message that fits, and a long answer replaced by one that crosses the threshold.
+  // Note that the bit gates the *pair* (`RIDE` above), not just the class: dropping the class while
+  // leaving the inline duration standing is what makes the switch slide, since the property list
+  // falls back to `all`.
   //
   // Recorded in an effect rather than during the render, unlike `Pet.tsx`'s `previousSide`: React
   // replays renders under `StrictMode` (which `main.tsx` sets), so a render-phase write would be
@@ -138,14 +173,13 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
   const bounceClass = talking ? "animate-bounce" : "";
   // `absolute`, not `fixed`: the bubble is a child of the pet's wrapper, which is `fixed inset-0`,
   // so the two boxes are the same and the smaller claim is the true one. The two branches are the
-  // bare window position (today's non-pinned one, which needs no transition — it does not move)
-  // and the pet anchor, which moves as the pet does and therefore names the two properties it
-  // transitions and the rig's own easing.
-  const placement = above
-    ? riding
-      ? "transition-[bottom,left] ease-out"
-      : ""
-    : "bottom-28 left-1/2 -translate-x-1/2";
+  // bare window position (today's non-pinned one, which needs no transition — it does not move) and
+  // the pet anchor, which moves as the pet does. `ride` is the pair above or nothing at all, and
+  // both halves are read from it — the class here, the duration in the style below — so a switch of
+  // anchors takes the duration away with the property list and is a genuine cut.
+  const ride = riding ? RIDE : null;
+  const placement = above ? ride?.className ?? "" : "bottom-28 left-1/2 -translate-x-1/2";
+  const style = above ? { ...PET_ANCHOR, transitionDuration: ride?.transitionDuration } : undefined;
 
   return (
     <p
@@ -153,7 +187,7 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
       role="status"
       aria-live="polite"
       className={`surface absolute w-[260px] px-4 py-2.5 text-sm leading-snug ${placement} ${bounceClass}`}
-      style={above ? PET_ANCHOR : undefined}
+      style={style}
     >
       {bubble}
     </p>
