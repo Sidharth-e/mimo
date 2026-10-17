@@ -150,13 +150,14 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
     height * (1 + BOUNCE_LIFT_RATIO) + BUBBLE_GAP_PX <= headroom;
 
   // A move *within* the pet anchor is a ride and wears the transition; a switch of anchors is a
-  // cut. Without this bit a switch *into* the pet anchor is a diagonal slide from the window's
-  // bottom centre up to the head — over however many seconds the leg lasts (§5.3), and over the pet
-  // on the way — and a switch out of it crosses the window backwards. Both are reachable: a pet
-  // returning to a message that fits, and a long answer replaced by one that crosses the threshold.
-  // Note that the bit gates the *pair* (`RIDE` above), not just the class: dropping the class while
-  // leaving the inline duration standing is what makes the switch slide, since the property list
-  // falls back to `all`.
+  // cut. The switch that needed this is the one *into* the pet anchor: without it, it is a diagonal
+  // slide from the window's bottom centre up to the head — over however many seconds the leg lasts
+  // (§5.3), and over the pet on the way. Two reachable routes there: a pet coming back to a message
+  // that fits, and a long answer replaced by a shorter one that crosses the threshold. The other
+  // direction was already a cut, because the window branch carries no duration at all. Note that the
+  // bit gates the *pair* (`RIDE` above) rather than just the class: dropping the class while leaving
+  // the inline duration standing is what makes the switch slide, the property list falling back to
+  // `all`.
   //
   // Recorded in an effect rather than during the render, unlike `Pet.tsx`'s `previousSide`: React
   // replays renders under `StrictMode` (which `main.tsx` sets), so a render-phase write would be
