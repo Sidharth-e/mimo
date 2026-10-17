@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import petJson from "../../assets/pets/mimo/pet.json";
 import spritesheetUrl from "../../assets/pets/mimo/spritesheet.webp";
 import type { GridPoint } from "../../lib/schemas";
+import { SpeechBubble } from "../assistant/SpeechBubble";
 import { HOME_POINT, useAssistantStore, type CursorMode } from "../assistant/store";
 import { useCursorPosition } from "../assistant/useAssistant";
 import { Hud } from "../hud/Hud";
@@ -16,6 +17,8 @@ import {
   exitSide,
   freezesLegOnLeave,
   legDurationMs,
+  PANEL_FLIP_X,
+  resolvePanelSide,
   resolvePresence,
   type Presence,
   type PresenceInput,
@@ -254,8 +257,8 @@ export function Pet() {
   const { phase } = usePetVisibility({ wantVisible, legMs, reducedMotion });
 
   // The two run phases are the only ones whose target may sit outside 0-1000, and `--x`'s clamp is
-  // what would stop the pet half on screen while the phase timer culled it (see the rig's style
-  // below, where the pair is commented).
+  // what would stop the pet half on screen while the phase timer culled it (see the wrapper's
+  // style below, where the pair is commented).
   const clampLifted = phase === "leaving" || phase === "arriving";
 
   // §6.4's entrance is two frames, and this is what orders them: the render `arriving` begins on
@@ -399,14 +402,15 @@ export function Pet() {
     if (wasRoaming && freezesLeg && legs.travelling) legs.cancel();
   }, [presence, freezesLeg, legs.travelling, legs.cancel]);
 
-  // `out` is the only phase that renders nothing: a pet that is *leaving* is still on screen (that
-  // is the whole gesture), and one that is *arriving* has to be mounted at the outside position
-  // for the run in to have somewhere to start. **Task 7 turns this one statement into a conditional
-  // around the rig rather than an early return** (spec §9: a message must never be lost to the
-  // latch). The bubble is rendered beside this component in `Assistant.tsx`, so this statement
-  // costs the rig and nothing else today; it stays one statement rather than a split that task
-  // would have to unpick.
-  if (phase === "out") return null;
+  // `out` is the one phase in which the **rig** renders nothing: a pet that is *leaving* is still
+  // on screen (that is the whole gesture), and one that is *arriving* has to be mounted at the
+  // outside position for the run in to have somewhere to start. **It is a conditional around the
+  // rig and not an early return** (spec §9): the bubble now lives in the wrapper beside the rig,
+  // and a message must never be lost to the pet's absence — the latch is absolute (§4 row 1), so
+  // an answer arriving while the pet is latched away would be invisible if this returned early.
+  // The wrapper therefore renders in every phase, and the bubble reads this one bit to choose
+  // between its two anchors.
+  const petDrawn = phase !== "out";
 
   // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
   // facing. This sheet's do not — it is drawn largely facing left — so `resolveSprite` fixes
@@ -420,63 +424,54 @@ export function Pet() {
   // cover the very thing the user is pointing at. `mode` rather than `cursorMode`: a
   // reduced-motion user is pinned to `docked`, and reading `cursorMode` would take their
   // panel away permanently.
-  const panelVisible = mode === "docked";
+  //
+  // **`cursorVisible` is the other half, and it belongs to the latch alone** (spec §8.1). The two
+  // absences mean different things: `hidden` is "get off my screen" and takes the panel with it,
+  // exactly as today, when the latch unmounted the whole rig; `aside` is "don't distract me, but
+  // keep my stats", and the panel steps off the pet to the window's corner below rather than
+  // leaving. `aside` is the *active* user's row, so without that split the stats readout is gone
+  // for the whole of any working session — which is the one thing the app exists to show.
+  const panelVisible = mode === "docked" && cursorVisible;
+
+  // Where the panel *is* follows §8.1's switch: the moment the visibility phase leaves `in`, not
+  // at the end of the exit leg — so no panel is ever carried out of the window, and the entrance
+  // comes back in with the panel already parked at the corner instead of sliding in behind the
+  // pet. `phase` rather than `presence` because `leaving`/`arriving` are the two phases in which
+  // the pet is on its way to or from the edge while presence is already what it will be when it
+  // arrives; `out` is covered by the same test and reaches here only as `aside`, since the latch
+  // has already taken the panel away (`cursorVisible` false above).
+  const panelAtWindow = phase !== "in";
+
   // Heuristic, not a computed fit: the rig's right edge sits 72px past the anchor and the
   // panel needs `w-[240px]` plus `ml-3`'s 12px, so its right edge lands at `0.6W + 324px`
   // and fits while the window is at least 810px wide. That is the *right* branch's
   // condition; the left branch is looser (it needs `W ≥ 540`), so 810 covers both. The
   // width in question is the primary monitor's, since `fit_to_primary_monitor` sizes the
   // window to the display and `tauri.conf.json` marks it `resizable: false`.
-  // **The flip cannot fire today, which is worth knowing rather than discovering.** The
-  // panel is visible only in `docked`, and `resolveLocomotion` sends every mode that is not
-  // pinned-with-pointer or following-with-reading to `home` *without consulting the
-  // pointer* — so `locomotionTarget` is always `HOME_POINT` (500, 950) whenever this line
-  // runs, and `500 > 600` is false. It stays because spec §11 phase 3 asks for it and phase 5's
-  // wander is where it comes alive; the one reachable case now is a `⌃⌥D` return from the
-  // far right, where `locomotionTarget` jumps home while the rig is still mid-transition,
-  // mounting the panel on the right of a pet that is briefly still near the edge. The input is
-  // the one thing about this line Task 7 changes, to the leg's rendered position via
-  // `resolvePanelSide`.
-  const panelOnLeft = locomotionTarget.x > 600;
+  // **The side is decided at rest and held through a leg** (spec §8): the rendered position is not
+  // readable in TS while CSS owns the interpolation, so the implementable form of "key the side
+  // off where the pet *is*" is the leg's target whenever `travelling` is false — settled, the pet
+  // *is* at its target — and the last settled answer in between, where the pet is far from both
+  // edges and either side fits. The flip is live now that wander takes the pet within 324px of an
+  // edge (which is the reachable case it never had), so this holds the answer rather than
+  // predicting it. Written during the render, like `origin` above, and only when settled: a write
+  // mid-leg would replace the held answer with the value it was being held as.
+  // Seeded with the mount decision, which is the settled answer for the mount target — so a leg
+  // already in flight on the first render this is read has a side to hold rather than an invented
+  // one.
+  const previousSide = useRef(legs.target.x > PANEL_FLIP_X);
+  const panelOnLeft = resolvePanelSide(legs.target.x, legs.travelling, previousSide.current);
+  if (!legs.travelling) previousSide.current = panelOnLeft;
 
   return (
-    // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
-    // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
-    // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` drops `0.95·H + 156 − H`
-    // below the window's bottom edge: 114px of a 156px pet at this machine's ~832px-tall
-    // viewport, and more than half the pet on any viewport shorter than 1560px (the overflow is
-    // 156 − 0.05·H, so it falls to zero only at 3120px). Only the head shows, at rest, because
-    // `fit_to_primary_monitor` sizes the window to the monitor. A 40px-tall indicator got away
-    // with the same anchor; a 156px pet does not.
-    // Rejected alternatives, recorded so they are not re-proposed: raising `HOME_POINT.y`
-    // fixes the home case alone and leaves the pet clipped whenever the pointer itself is
-    // low, in both `follow` and `point_at`; `-translate-y-1/2` (centre anchor) still clips
-    // 36px at home and additionally covers the very thing being pointed at, which is the
-    // opposite of an indicator's job. Anchoring the feet puts the pet's body *above* the
-    // coordinate, so the target stays visible beneath it in every mode.
-    // The two-axis pair matters too: `-translate-x-1/2` centres the pet horizontally, so
-    // home is centred rather than offset 72px right by the sprite's own width.
-    // The flip is unaffected — it lives on `PetSprite`'s own `scaleX(-1)`, not here — and
-    // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
+    // **The coordinate wrapper** (spec §9). `--x` and `--y` used to live on the rig and they moved
+    // up here because *two* elements read them now — the rig and the bubble above its head. It is
+    // `inset-0` so nothing about the arithmetic changed: every `%` inside the pair, and every
+    // `100%` in the bubble's own placement, resolves against the window exactly as it did when
+    // this style lived on the rig. It is `pointer-events-none` and both children inherit it; the
+    // wrapper *is* the whole window, so it must not be a hit box.
     <div
-      ref={rigRef}
-      className="pointer-events-none fixed top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out"
-      // The clamp is what makes "the pet is the pointer" survive the screen's edges, and it
-      // is not optional. `clampPoint` holds the coordinate inside 0-1000, but **0 is a legal
-      // coordinate**, and a feet-anchored pet at `top: 0` sits *entirely* above the window
-      // — while the pointer spends real time at the top edge, on every menu bar and browser
-      // tab. `x: 0` and `x: 1000` are the same problem sideways: a bottom-centre anchor
-      // hangs half the pet off the left or right. Clamping the anchor against the pet's own
-      // box turns "usually on screen" into "wholly on screen in every mode", and it does so
-      // without touching `resolveLocomotion`, whose output stays a clean grid coordinate.
-      // `clamp()` resolves rather than failing even if min exceeds max on a window narrower
-      // than the pet, so there is no invalid-value branch to handle.
-      // The cost, recorded because "in every mode" is untrue inside the clamp's bands: `--y`
-      // is pinned across the top `PET_HEIGHT` px of the viewport and `--x` across the outer
-      // `PET_WIDTH / 2` px each side — on this machine's ~1280×832 viewport that is y ≤ 187.5
-      // grid, and x ≤ 56.25 or x ≥ 943.75. Inside those bands the pet stops moving while the
-      // coordinate it follows sits above its head or just off its flank, so `travelling` keeps
-      // it running on the spot. That is the accepted price of never losing the indicator.
+      className="pointer-events-none fixed inset-0"
       style={{
         // **The pair is conditional, and only half of it is.** `--x`'s clamp comes off for the two
         // run phases (§6.2): the exit's target is outside 0-1000 by construction, and a clamped
@@ -490,43 +485,114 @@ export function Pet() {
           ? `${legs.target.x / 10}%`
           : `clamp(${PET_WIDTH / 2}px, ${legs.target.x / 10}%, calc(100% - ${PET_WIDTH / 2}px))`,
         "--y": `clamp(${PET_HEIGHT}px, ${legs.target.y / 10}%, 100%)`,
-        // The leg's own duration, in place of the uncalibrated flat `duration-500` this used to
-        // carry: one speed (`PET_SPEED_PX_PER_S`) turns into a per-leg time, so a short hop is
-        // not a crawl and a cross-screen walk is not a sprint (spec §5.2-§5.3). The easing
-        // stays `ease-out` above — a taste call for a human eye, not a number to guess at (§10).
-        transitionDuration: `${legs.durationMs}ms`,
+        // Two more values published for the bubble, which is the other reader of the pair above.
+        // **`--pet-h`** is the pet's own box height: the coordinate is the pet's *feet* and the
+        // bubble sits above its *head*, so it has to subtract this. Declared here rather than
+        // written there because `PET_HEIGHT` is this file's — the manifest's
+        // `frameHeight × PET_SCALE` — and `SpeechBubble` has no manifest of its own.
+        // **`--leg-ms`** is the duration the pair above is being moved over — the same number the
+        // rig's own `transitionDuration` carries, and it has to be: the pair holds a *target*, and
+        // the rig reaches it by transitioning, so an element positioned from the pair but not
+        // transitioning it would sit above the pet's destination and wait for it. It is shared
+        // through the wrapper because the bubble is the rig's *sibling* — it inherits these, and
+        // cannot read the rig's inline style.
+        "--pet-h": `${PET_HEIGHT}px`,
+        "--leg-ms": `${legs.durationMs}ms`,
       } as React.CSSProperties}
     >
-      <PetSprite
-        pet={pet}
-        animation={sprite.name}
-        flip={sprite.flip}
-        // Report only a spent *one-shot*. `slump` is finite on both of its branches,
-        // but the hot-machine branch is a steady state (§10.4), so reporting it would
-        // set `spent` to "slump" while `choice.oneShot` stays false — and the clearing
-        // effect above only re-runs when `talking`, `activity` or `tone` changes, so the
-        // stale suppress would hold while `activity === "error"` and swallow that error's
-        // slump entrance. It clears through those guards, not by another one-shot playing.
-        onAnimationEnd={() => {
-          if (choice.oneShot) setSpent(choice.name);
-        }}
-      />
-      {/* `Hud`'s root is `flex size-full`, so it takes its width from this wrapper — and only
-          the `w-[240px]` half is load-bearing, since the wrapper's height is auto and the
-          panel is content-height. The rig's `pointer-events-none` is inherited, so the panel
-          is display-only: no drag, and `Metric`'s `title` tooltip is unreachable too. That is
-          what spec §9 requires of the fullscreen stage, and it costs nothing Step 1 had not
-          already removed — the drag handler was `Hud`'s only event handler, so the tooltip is
-          the sole capability lost that was not leaving anyway. */}
-      {panelVisible ? (
+      {petDrawn ? (
+        // The rig anchors its **bottom-centre** on the coordinate, not its top-left. This is not
+        // cosmetic: the pet's box is `frameHeight × PET_SCALE` — 156px for the bundled sheet —
+        // and `HOME_POINT.y` is 950, so a top-left anchor at `top: 95%` drops `0.95·H + 156 − H`
+        // below the window's bottom edge: 114px of a 156px pet at this machine's ~832px-tall
+        // viewport, and more than half the pet on any viewport shorter than 1560px (the overflow is
+        // 156 − 0.05·H, so it falls to zero only at 3120px). Only the head shows, at rest, because
+        // `fit_to_primary_monitor` sizes the window to the monitor. A 40px-tall indicator got away
+        // with the same anchor; a 156px pet does not.
+        // Rejected alternatives, recorded so they are not re-proposed: raising `HOME_POINT.y`
+        // fixes the home case alone and leaves the pet clipped whenever the pointer itself is
+        // low, in both `follow` and `point_at`; `-translate-y-1/2` (centre anchor) still clips
+        // 36px at home and additionally covers the very thing being pointed at, which is the
+        // opposite of an indicator's job. Anchoring the feet puts the pet's body *above* the
+        // coordinate, so the target stays visible beneath it in every mode.
+        // The two-axis pair matters too: `-translate-x-1/2` centres the pet horizontally, so
+        // home is centred rather than offset 72px right by the sprite's own width.
+        // The flip is unaffected — it lives on `PetSprite`'s own `scaleX(-1)`, not here — and
+        // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
         <div
-          className={`absolute top-1/2 w-[240px] -translate-y-1/2 ${
-            panelOnLeft ? "right-full mr-3" : "left-full ml-3"
-          }`}
+          ref={rigRef}
+          className="pointer-events-none absolute top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out"
+          // The clamp is what makes "the pet is the pointer" survive the screen's edges, and it
+          // is not optional. `clampPoint` holds the coordinate inside 0-1000, but **0 is a legal
+          // coordinate**, and a feet-anchored pet at `top: 0` sits *entirely* above the window
+          // — while the pointer spends real time at the top edge, on every menu bar and browser
+          // tab. `x: 0` and `x: 1000` are the same problem sideways: a bottom-centre anchor
+          // hangs half the pet off the left or right. Clamping the anchor against the pet's own
+          // box turns "usually on screen" into "wholly on screen in every mode", and it does so
+          // without touching `resolveLocomotion`, whose output stays a clean grid coordinate.
+          // `clamp()` resolves rather than failing even if min exceeds max on a window narrower
+          // than the pet, so there is no invalid-value branch to handle.
+          // The cost, recorded because "in every mode" is untrue inside the clamp's bands: `--y`
+          // is pinned across the top `PET_HEIGHT` px of the viewport and `--x` across the outer
+          // `PET_WIDTH / 2` px each side — on this machine's ~1280×832 viewport that is y ≤ 187.5
+          // grid, and x ≤ 56.25 or x ≥ 943.75. Inside those bands the pet stops moving while the
+          // coordinate it follows sits above its head or just off its flank, so `travelling` keeps
+          // it running on the spot. That is the accepted price of never losing the indicator.
+          style={{
+            // The leg's own duration, in place of the uncalibrated flat `duration-500` this used to
+            // carry: one speed (`PET_SPEED_PX_PER_S`) turns into a per-leg time, so a short hop is
+            // not a crawl and a cross-screen walk is not a sprint (spec §5.2-§5.3). The easing
+            // stays `ease-out` above — a taste call for a human eye, not a number to guess at (§10).
+            transitionDuration: `${legs.durationMs}ms`,
+          } as React.CSSProperties}
         >
+          <PetSprite
+            pet={pet}
+            animation={sprite.name}
+            flip={sprite.flip}
+            // Report only a spent *one-shot*. `slump` is finite on both of its branches,
+            // but the hot-machine branch is a steady state (§10.4), so reporting it would
+            // set `spent` to "slump" while `choice.oneShot` stays false — and the clearing
+            // effect above only re-runs when `talking`, `activity` or `tone` changes, so the
+            // stale suppress would hold while `activity === "error"` and swallow that error's
+            // slump entrance. It clears through those guards, not by another one-shot playing.
+            onAnimationEnd={() => {
+              if (choice.oneShot) setSpent(choice.name);
+            }}
+          />
+          {/* `Hud`'s root is `flex size-full`, so it takes its width from this wrapper — and only
+              the `w-[240px]` half is load-bearing, since the wrapper's height is auto and the
+              panel is content-height. The coordinate wrapper's `pointer-events-none` is inherited
+              in *both* homes below, so the panel is display-only: no drag, and `Metric`'s `title`
+              tooltip is unreachable too. That is what spec §9 requires of the fullscreen stage, and
+              it costs nothing Step 1 had not already removed — the drag handler was `Hud`'s only
+              event handler, so the tooltip is the sole capability lost that was not leaving
+              anyway. */}
+          {panelVisible && !panelAtWindow ? (
+            <div
+              className={`absolute top-1/2 w-[240px] -translate-y-1/2 ${
+                panelOnLeft ? "right-full mr-3" : "left-full ml-3"
+              }`}
+            >
+              <Hud />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+      {/* §8.1's second home: while the pet is away on the automatic rule the panel stays visible,
+          docked 16px in from the window's top-right corner. It is a sibling of the rig rather than
+          a child of it for the same reason the bubble is — it must not travel out of the window
+          with the pet — and §8.1's switch is `panelAtWindow` above, which fires as the phase
+          leaves `in` rather than at the end of the exit leg. */}
+      {panelVisible && panelAtWindow ? (
+        <div className="absolute top-4 right-4 w-[240px]">
           <Hud />
         </div>
       ) : null}
+      {/* The message's own surface, and the only reason this wrapper exists in `out` (spec §9): it
+          anchors above the pet's head while the pet is drawn and at the window's bottom centre
+          while it is not, so a message is never lost to the latch. */}
+      <SpeechBubble anchor={petDrawn ? "pet" : "window"} />
     </div>
   );
 }

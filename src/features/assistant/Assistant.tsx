@@ -1,7 +1,6 @@
 import { Pet } from "../pet/Pet";
 import { AssistantBar } from "./AssistantBar";
 import { ConfirmAction } from "./ConfirmAction";
-import { SpeechBubble } from "./SpeechBubble";
 import { useAssistantController } from "./useAssistant";
 
 export function Assistant() {
@@ -9,8 +8,9 @@ export function Assistant() {
 
   return (
     <>
+      {/* The bubble is no longer here: it lives inside `Pet`'s wrapper, which owns the coordinate
+          it anchors to, and `Pet` is what decides between its two anchors (spec §9). */}
       <Pet />
-      <SpeechBubble />
       <AssistantBar />
       <ConfirmAction />
     </>
