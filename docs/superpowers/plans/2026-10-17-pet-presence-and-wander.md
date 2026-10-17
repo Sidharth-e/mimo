@@ -730,8 +730,10 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
      press `⌃⌥P`, let the pet arrive, then `⌃⌥T`. Repeat at the **far right**, at the same height.
      *Expected:* the bubble sits above the head, never on the face, and stays inside the window's side edges.
    - **A pointer near the top of the window is the Top case, not a failure of the bullet above.** The pet's
-     feet stand where the pointer is, and the fit test needs **`156 + 81 = 237px`** of window under them before
-     it passes, so a pointer in the window's **top ~237px — just under 30% of its height, a little over a
+     feet stand at the pointer's height — pinned one pet-height (156px) below the top edge once the pointer
+     goes above that floor — and the fit test needs **`156 + 81 = 237px`** of window *above the feet*: the
+     span from the window's top edge down to where they stand, not room below the pet, which the fit test
+     never measures. So a pointer in the window's **top ~237px — just under 30% of its height, a little over a
      quarter of it** — leaves too little room above the head and the bubble takes the window anchor instead:
      that is the **Top** bullet's fallback, reached for the same reason, and by design. About halfway down the
      window the head leaves ~260px, so the bubble hangs above it, which is what the bullet above asks for.
@@ -796,12 +798,13 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
    and releases itself 30s later, so **press Return and then touch nothing until the run is over.** Leave it
    ~10s after the load starts for the sampler (one reading a second) to catch up, then **read the panel's own
    `cpu` gauge and confirm it is at 90 or above *before* you watch for anything**. Nothing here is input — the
-   shell only sleeps, and the spinners are CPU load — so the pet keeps roaming while the machine heats and is
-   free to start its next leg while it cools. (The leading `sleep 25` is the away rule's own window: the
-   typing that launches the command is itself the last input event, so the pet is `aside` for the first ~15s
-   and walking again by the time the load lands.) **Cooling is scheduled rather than typed because a
-   keystroke would break the bullet below**: `idle` counts *any* input (`idle.rs` polls
-   `CGEventSourceSecondsSinceLastEventType(…, ANY_INPUT_EVENT_TYPE)` once a second), so a `pkill yes` typed in
+   shell only sleeps, and the spinners are CPU load — so the pet roams while the machine heats, halts when the
+   tone goes `hot`, and is free to start its next leg while it cools. (The leading `sleep 25` is the away
+   rule's own window: the typing that launches the command is itself the last input event, so the pet is
+   `aside` for the first ~15s and walking again by the time the load lands.) **Cooling is scheduled rather
+   than typed because a keystroke would break the bullet below**: `idle` counts *any* input (`idle.rs` reads
+   `CGEventSourceSecondsSinceLastEventType(…, ANY_INPUT_EVENT_TYPE)`, and the app polls that reading once a
+   second, `IDLE_POLL_MS = 1000`), so a `pkill yes` typed in
    this terminal once the gauge was high would clock the tester as present — presence would leave `hot` for
    the `idle < AWAY_AFTER_S` row and send the pet off the near edge for a ~15s absence, instead of resuming
    it. `sleep`, `seq` and `pkill` ship with macOS; `timeout` does not, which is why the command ends itself.
