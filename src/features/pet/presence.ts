@@ -184,8 +184,13 @@ export function resolvePanelSide(
   travelling: boolean,
   previousSide: boolean,
 ): boolean {
-  // Settled, the pet *is* at its target, so the target is the rendered position. Mid-leg it
-  // is far from both edges — where either side fits — so holding the previous side is never
-  // wrong and never mounts the panel past the window edge.
+  // Settled, the pet *is* at its target, so the target is the rendered position. Mid-leg the target is
+  // not, and holding the previous side is only conditionally right: it is safe while the pet is in the
+  // middle of the window, where both sides fit (x between 253 and 747 grid at W = 1280 for a 240px panel
+  // plus its margin), but on the tail of a leg that ends near an edge the held side is the wrong one and
+  // the panel hangs past that edge — entirely off screen in the final frames of a full crossing — until
+  // the leg settles. Bounded and recorded rather than fixed (spec §14, the third departure); no side rule
+  // computable here avoids it, because the only rule that does is a flip timed to a painted position TS
+  // cannot read, and clamping the panel into the window would put it over the pet.
   return travelling ? previousSide : renderedX > PANEL_FLIP_X;
 }

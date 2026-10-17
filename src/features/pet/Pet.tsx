@@ -500,11 +500,16 @@ export function Pet() {
   // **The side is decided at rest and held through a leg** (spec §8): the rendered position is not
   // readable in TS while CSS owns the interpolation, so the implementable form of "key the side
   // off where the pet *is*" is the leg's target whenever `travelling` is false — settled, the pet
-  // *is* at its target — and the last settled answer in between, where the pet is far from both
-  // edges and either side fits. The flip is live now that wander takes the pet within 324px of an
-  // edge (which is the reachable case it never had), so this holds the answer rather than
-  // predicting it. Written during the render, like `origin` above, and only when settled: a write
-  // mid-leg would replace the held answer with the value it was being held as.
+  // *is* at its target — and the last settled answer in between. **Holding it is safe in the middle
+  // of the window and not at its ends**: both sides fit while the pet's x is between 253 and 747 grid
+  // at W = 1280, so a leg that ends near an edge can carry the held side past that edge for its last
+  // stretch — a full crossing puts the panel entirely off screen in the final frames — and it snaps
+  // to the correct side when the leg settles. That residual is recorded in §14 (the third departure)
+  // rather than fixed; no side rule this file can compute avoids it, because the only one that does
+  // is a flip timed to a painted position TS cannot read. The flip is live now that wander takes the
+  // pet within 324px of an edge (which is the reachable case it never had), so this holds the answer
+  // rather than predicting it. Written during the render, like `origin` above, and only when settled:
+  // a write mid-leg would replace the held answer with the value it was being held as.
   // Seeded with the mount decision, which is the settled answer for the mount target — so a leg
   // already in flight on the first render this is read has a side to hold rather than an invented
   // one.

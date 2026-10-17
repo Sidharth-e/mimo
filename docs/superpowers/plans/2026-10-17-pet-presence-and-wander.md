@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make the sprite pet roam while the user is away, get out of the way (and vanish off the nearest edge) while the user is working, run off the edge and stay gone when `⌃⌥H` latches it hidden, and carry a speech bubble that never covers its face.
+**Goal:** Make the sprite pet roam while the user is away, get out of the way (and vanish off the nearest edge) while the user is working, run off the edge and stay gone when `⌃⌥H` latches it hidden, and carry a speech bubble that never covers its face — a claim this document does not make absolute: the spec's §14 records the one band in which it can, with its arithmetic, and §14 is the pointer to read with that clause.
 
 **Architecture:** One pure module decides *where* the pet should be (`presence.ts`: a ranked policy, target generation, leg durations, the panel's side), and thin hooks turn that into motion: `useLegs` (a walk is a *leg* with a duration, not a render flag), `useWander` (dwell between legs), `usePetVisibility` (the exit/entrance phase machine), `useInputIdle` (a 1Hz poll of a new Rust command). All motion stays CSS transitions on the existing rig — the native window never moves, and the pet leaves the window by walking to an out-of-range target with the rig's clamp lifted, which is why the exit needs no second animation system. Assistant activity, the reduced-motion preference and a hot machine each override the away rule; the ladder in `state.ts` still decides *what the pet plays*, presence decides *where it is*.
 
@@ -642,7 +642,10 @@ than not having the feature (spec §11).
      is docked and roaming** (spec §8.1: `aside` keeps the stats, `hidden` takes them; item 1's latch and
      this one are the contrast that proves the split). The panel is *legitimately* absent the moment you
      enter `⌃⌥F`/`⌃⌥P`, where it is hidden by design because a panel glued to the pointer covers the thing
-     being pointed at — so do not read its absence there as this check failing.
+     being pointed at — so do not read its absence there as this check failing. **One thing on a wander leg
+     is *not* this check failing either**: on a leg drawn across the window the panel can hang past the far
+     edge for the leg's last stretch before it snaps back (spec §14's third departure). That is the third
+     recorded limitation in the closing note below, not a detach and not a trail.
 
 3. **Getting out of the way** (spec §6.1). Leave the machine alone until the pet is roaming (item 2's wait),
    then move the mouse.
@@ -657,8 +660,13 @@ both ways.
 
 This is the check for the *recovery* property, and the property is what ships: **the run and the phase
 timer agree.** The pet completes the run it declared, reaches an edge, and is gone — it must **not vanish
-mid-window**, with the sprite still visible, which is §6.1's named symptom and the failure this machinery
-was built to prevent. Then bring it back: **`⌃⌥P` or `⌃⌥D` once, or `⌃⌥H` *twice*.**
+mid-window**, with the sprite still visible. **"Vanishing mid-window" is §14's own name for that failure**;
+the *symptom* — the pet cut while it is still on screen — is the one §2 calls "stuck invisible" (§2:91-92) and
+§6.3 names as the frozen half-off-screen (§6.3:435-436). It is **not** §6.1's: §6.1 specifies only which edge
+the exit runs to and says nothing about the pet being visible when it goes. And the failure §6.3's machinery
+exists to prevent is the **other** of those two — a transition that silently never fires, leaving the pet stuck
+mid-run, which is the first of item 11's three WebKit signatures (`:771`) — not this one. Then bring it back:
+**`⌃⌥P` or `⌃⌥D` once, or `⌃⌥H` *twice*.**
 
 **`⌃⌥H` once does not bring it back here, and that is not a defect.** 3b's action hides the pet by the
 *away* rule with the latch still on — `cursorVisible` is `true`, which is why the pet is being run out at all
@@ -678,11 +686,12 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
   accepted and bounded (Task 6's Finding K; spec §14), and **both are expected here**: a tester who reports
   either as a defect is reporting the residual, not a regression.
 - *What would be a defect* — four things, each of them visible on screen and none of them the crossing
-  recorded above: the pet **vanishing mid-window** with the sprite still partly visible (that is §6.1's named
-  symptom); the pet **stopping where it stands and staying on screen** instead of completing its run off the
-  edge — the away rule's exit never took; the pet **turning around mid-run**, since the side is frozen when
-  the run begins, so a pet that heads right and then leaves by the left edge has lost it; or the pet **not
-  coming back at all** when summoned by one of the routes above.
+  recorded above: the pet **vanishing mid-window** with the sprite still partly visible (§14's name for it;
+  §2:91-92 and §6.3:435-436 are where the symptom itself is named); the pet **stopping where it stands and
+  staying on screen** instead of completing its run off the edge — the away rule's exit never took; the pet
+  **turning around mid-run**, since the side is frozen when the run begins, so a pet that heads right and then
+  leaves by the left edge has lost it; or the pet **not coming back at all** when summoned by one of the routes
+  above.
 
 4. **Foot-slide** (spec §7.3). Watch a long leg, and **touch nothing** while you watch — a mouse move turns
    it into 3b's interrupted case.
@@ -706,12 +715,22 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
    sentence described below. `⌃⌥P` moves the pet without touching the bubble, so `⌃⌥T` still lands.
    **What `⌃⌥T` can trigger is one fixed message.** "Testing, one two three! Ready to help on your screen."
    (`useAssistant.ts:62-68`) — two lines, ~59px — and only when no message is already live; if one is, wait
-   out its `BUBBLE_TTL_MS = 20s`. That is enough for every criterion below, because a headroom of zero fails
-   the fit test whatever the message's length. A *long* message needs a real assistant answer (`⌥Space`,
-   with the assistant configured), which is the only route to one.
-   - **Left and right**: move the pointer to the **far left** of the screen, press `⌃⌥P`, let the pet arrive,
-     then `⌃⌥T`. Repeat at the **far right**. *Expected:* the bubble sits above the head, never on the face,
-     and stays inside the window's side edges.
+   out its `BUBBLE_TTL_MS = 20s`. **Every criterion below therefore fixes the pet's height as part of its
+   method, and that is not fussiness**: the bubble's anchor is a fit test (`SpeechBubble.tsx:146-150`), and
+   *height* is the axis it tests. This 59px message needs about **82px of clear room above the pet's head**
+   (`59 × 1.25 + 8`: the talking bounce lifts the box by a quarter of its own height and a transform is
+   invisible to layout, so the fit test spends that quarter against the room available). A *long* message
+   needs a real assistant answer (`⌥Space`, with the assistant configured), which is the only route to one.
+   - **Left and right**: put the pointer at the **far left** of the screen **and about halfway down it** —
+     mid-height, not the top corner; the height is load-bearing and the bullet after this one says why —
+     press `⌃⌥P`, let the pet arrive, then `⌃⌥T`. Repeat at the **far right**, at the same height.
+     *Expected:* the bubble sits above the head, never on the face, and stays inside the window's side edges.
+   - **A pointer near the top of the window is the Top case, not a failure of the bullet above.** The pet's
+     feet stand where the pointer is, so a pointer in the **top quarter of the window — roughly its top
+     240px** — leaves less than the 82px this message needs above the head, and the bubble takes the window
+     anchor instead: that is the **Top** bullet's fallback, reached for the same reason, and by design. About
+     halfway down the window the head leaves ~260px, so the bubble hangs above it, which is what the bullet
+     above asks for. Both bands are correct behaviour, and neither puts a message on the face.
    - **Top**: move the pointer to the **very top of the screen**, press `⌃⌥P`, let the pet arrive, then
      `⌃⌥T`. *Expected:* **the bubble is fully visible** — with the pet's head at the window's top edge there
      is no room above it, so the bubble switches to the window's bottom-centre — and, with the fixed
@@ -719,23 +738,34 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
      off screen at every message length; that was the bug.)
    - *Known limitation, not part of this pass or fail* — and, stated plainly, **not exercised by this
      checklist at all.** A message whose *text* is taller than **222px, about 10.5 lines or ~57 words** at
-     `w-[260px]`, with the pet standing about 286px down, can still be drawn over the pet by the window
-     anchor, because no vertical placement exists in that band (spec §14). Note the unit: 222px is the
-     threshold in text height; the fit test's own `278px` figure for the same point is that number lifted by
-     the bounce's quarter (`1.25 × 222.4 = 278`), which is what makes the band easy to understate. No hotkey
-     reaches it — it needs a real multi-paragraph answer — so it is recorded here so that a tester who meets
-     it does not file it as a regression, and not offered as a criterion.
+     `w-[260px]`, with the pet standing about **442px down** — that is its *feet*, the coordinate the pointer
+     sets; its head is one pet-height (156px) higher, at about 286px, which is the `headroom` the band is
+     measured at — can still be drawn over the pet by the window anchor, because no vertical placement exists
+     in that band (spec §14). Note the unit: 222px is the threshold in text height; the fit test's own `278px`
+     figure for the same point is that number lifted by the bounce's quarter (`1.25 × 222.4 = 278`), which is
+     what makes the band easy to understate. No hotkey reaches it — it needs a real multi-paragraph answer —
+     so it is recorded here so that a tester who meets it does not file it as a regression, and not offered as
+     a criterion.
 
 7. **The bubble with the pet latched away** (spec §9). `⌃⌥H` to hide the pet, then `⌃⌥T`.
-   - *Expected:* the bubble **still appears**, at the window's bottom-centre. A message must never be lost
-     to the pet's absence.
+   - *Expected:* the bubble ends up at the window's **bottom-centre**. A message must never be lost to the
+     pet's absence.
+   - **It is not immediate, so watch the whole run before judging it.** `⌃⌥H` starts the exit *run*, and the
+     pet stays drawn for all of it — up to `legMs + PHASE_SLACK_MS ≈ 4.25s` — so a live message **rides the
+     departing pet**, above its head and held inside the window's side edges by the bubble's own clamp, and
+     the anchor **cuts** to the window's bottom-centre only when the pet's phase reaches `out`. The ride is
+     the pet-anchored case working as designed, not this item failing; the cut is what the item is about.
 
-8. **The panel's side flip** (spec §8). Press `⌃⌥D` from the far right.
-   - *Expected:* the panel must not run off the window edge — at no point on the way in is it half past the
-     window's edge; it is beside the pet, on the side it settled on, as soon as it appears. The side is
-     decided at rest and held through the leg, which is what makes that true. (Watch the panel's
-     **position**, which is observable; the ~100ms timing that motivates the rule is not, so do not try to
-     clock it.)
+8. **The panel's side flip** (spec §8). Get the pet to the far right first — item 6's `⌃⌥P` route does it —
+   then press `⌃⌥D`.
+   - *Expected:* the panel **never runs off the window edge** — at no point on the way in is it half past the
+     window's edge. What you will actually see, in place of any claim about "the side it settled on": the
+     panel is beside the pet as soon as it appears, on the pet's **left** (the side it was already on while
+     the pet stood at the far right), and it **stays there for the whole walk in**; when the pet settles at
+     home the panel **changes sides in one step** to the pet's right. The side is decided at rest and held
+     through the leg, which is what makes the walk in safe; the flip is a jump at the settle, not a walk.
+     (Watch the panel's **position**, which is observable; the ~100ms timing that motivates the rule is not,
+     so do not try to clock it.)
 
 9. **Hot machine, and the cancel that goes with it** (spec §4.3–§4.4, `Review Focus 4`) — the one item whose
    trigger is not a hotkey, so here is the method. The tone is `hot` at **90% CPU or memory, or 92°C**
@@ -754,13 +784,24 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
    anywhere, so this item is its only execution, and an unexecuted item has to be visible as one.
    - *Expected:* the pet **stops where it stands and slumps** — it must not glide on to its target and slump
      there, and the pose and the motion must agree.
-   - Then let it cool and wait for the next leg. *Expected, both halves:* the next leg starts **from where it
-     actually stopped**, with no jump, **and the pet stands still before that next draw** — no drift and no
-     immediate re-launch, the beat between legs being the dwell.
+   - Then let it cool. *Expected, both halves:* the next leg starts **from where it actually stopped**, and
+     there is **no jump** — the halt's cancel re-anchored the pet at the point it froze, so the resuming walk
+     begins exactly there. **It does not stand still for a dwell first**: cooling returns presence to
+     `roaming` in one step, and `useWander` draws a **fresh** target on that same activation
+     (`useWander.ts:85`), so the next leg is armed as soon as the tone leaves `hot`, with no beat before it.
+     The dwell is the beat *between* a roam's legs, not the way back into one; the stand-still to watch for
+     here is the halt itself, in the bullet above. That first target is drawn from the pet's **home** point
+     rather than from where it stopped, so the resuming leg may be a short hop or a long walk — both are
+     expected, and neither is a drift.
 
 10. **Reduced motion** (System Settings → Accessibility → Display): turn it on.
     - *Expected:* no walking at all and no exit run — the pet appears and disappears in one step, at its
       target or absent — and its idle loop still animates (`globals.css:122` exempts `.pet-sprite`).
+    - **Turning the setting on is part of the check, not a precondition for it.** If you cannot change the OS
+      setting, or you skip this item, record it in the report as **unexecuted** and say which half you did
+      not run, rather than moving on quietly: `usePrefersReducedMotion` has no automated test anywhere (the
+      suite has no renderer), so these two lines are its only execution, and a skipped item has to be visible
+      as one — the same rule item 9 carries.
 
 11. **WebKit, which has never executed any of this** (carry-forward; spec §11).
     - *Action:* work items 1–10 against the running build on this machine. The engine that ships is WebKit
@@ -777,6 +818,15 @@ press *is* the summon. The two items differ in which state the pet is hiding *fr
 
 **What this checklist is not.** It is not automated evidence, and passing it does not make the layout tested:
 nothing in the suite renders, so the bubble's two anchors, the panel's two homes and the phase machine are
-verified by the eye and by arithmetic alone (spec §14). **Its two recorded limitations — a long message over
-a high-standing pet (item 6) and an interrupted leg's edge and speed (3b) — are stated in place rather than
-fixed**, and both are expected behaviour: read them before filing anything seen there as a defect.
+verified by the eye and by arithmetic alone (spec §14). **Its three recorded limitations — a long message over
+a high-standing pet (item 6), an interrupted leg's edge and speed (3b), and the panel hanging past a window
+edge on the tail of a full wander leg (§8) — are stated rather than fixed**, and all three are expected
+behaviour: read them before filing anything seen there as a defect.
+
+The third is the one a tester is most likely to meet *without* looking for it, because it happens in ordinary
+roaming: on a wander leg drawn from one end of the safe box to the other (roughly 944 → 56 grid at W=1280) the
+panel is held on the side it had when the leg began, so once the pet comes within a panel's width of the far
+edge the panel **hangs progressively past that edge** — entirely off screen in the final frames — before
+snapping to the correct side when the leg settles. It is recorded in full, with its arithmetic, its duration
+and the reason no side rule that the code can compute avoids it, in spec §14's third departure. It is not a
+pass/fail criterion here, and a tester who reports it is reporting the residual, not a regression.

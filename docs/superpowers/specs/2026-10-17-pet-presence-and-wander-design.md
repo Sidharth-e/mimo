@@ -677,6 +677,17 @@ of assuming the first one fits. That change, its residual and its evidence are �
    a long message — off the face, inside the window — and once with the pet
    latched away, where it should appear at the window's bottom-centre.
 
+   **This item carries the premise §9 has since dropped, and the shipped rule does not rely on it (§14).** It
+   asks for a *long* message at the pet's leftmost and rightmost positions and expects it "off the face,
+   inside the window", but it fixes no *height*, and both halves of that expectation move with the height: at
+   the pet's highest reachable positions there is no vertical placement that keeps a message this tall clear
+   of the pet, which is §14's residual band, and a pointer near the top of the window sends even a short
+   message to the window anchor rather than above the head. §9's rewritten rule above (`:612-618`) is the
+   authority, not this item's assumption: the anchor is the bubble's own fit test, so the first half is "off
+   the face *when the message fits there*", and the manual checklist's item 6 pins the height its own
+   criterion needs for the second half. The latched-away half is unaffected — the window anchor is exactly
+   what it asks for there.
+
 ---
 
 ## 11. Risks
@@ -760,11 +771,12 @@ Approved and implemented on 2026-10-17, on `feat/sprite-pet-overlay`, as the eig
 visual verification into is that plan's `## Manual acceptance checklist`, and it is the pointer this
 status line exists to give.
 
-**Everything in this document was implemented as written except in two places, both recorded below:
-§9's non-goal, which was overridden because its stated premise is false, and §6.1's "nearer side edge",
-which is not honoured mid-leg.** That is stated rather than implied, because a reader cannot otherwise
-tell "implemented exactly" from "this document was never revisited". Each departure, its residual and
-the shape of its evidence follow; the §6.1 one is bounded in the same way, with its own number.
+**Everything in this document was implemented as written except in three places, all recorded below: §9's
+non-goal, which was overridden because its stated premise is false; §6.1's "nearer side edge", which is not
+honoured mid-leg; and §8's held panel side, which is safe only in the middle of a leg.** That is stated rather
+than implied, because a reader cannot otherwise tell "implemented exactly" from "this document was never
+revisited". Each departure, its residual and the shape of its evidence follow; the §6.1 and §8 ones are bounded
+in the same way as the first, each with its own number.
 
 ### The override: the bubble's anchor is a measurement, not an assumption
 
@@ -827,13 +839,14 @@ text height is `(H − 276) / 2.5` = **222px, roughly 10.5 lines or ~57 words** 
 `text-sm` and `leading-snug` (19.25px per line, 20px of `py-2.5`). 278 = 1.25 × 222.4; the smaller
 number is the one that describes a message, and it is the one to quote.
 
-**A message taller than that, with the pet standing about 286px down, can be laid over the pet by the
-window anchor, because no vertical position exists there at all**: the two bands a box this wide could
-occupy are what the pet leaves above and below it, and both are shorter than the message. A third
-vertical position below the pet's feet was considered and rejected — it wins only in a band about 5.4
-lines tall and narrows the failure rather than closing it. Beyond `H − 112` = 720px tall (~36 lines,
-~190 words) the window anchor itself pokes past the top edge, and beyond 832px nothing can be wholly on
-screen.
+**A message taller than that, with the pet standing about 442px down, can be laid over the pet by the
+window anchor, because no vertical position exists there at all**: 442px is the *feet* — the coordinate a
+tester reads, and the one a pointer sets — and the head is one pet-height (156px) above them, so the case is
+`headroom = 286`, the value the two demands meet at below. The two bands a box this wide could occupy are what
+the pet leaves above and below it, and both are shorter than the message. A third vertical position below the
+pet's feet was considered and rejected — it wins only in a band about 5.4 lines tall and narrows the failure
+rather than closing it. Beyond `H − 112` = 720px tall (~36 lines, ~190 words) the window anchor itself pokes
+past the top edge, and beyond 832px nothing can be wholly on screen.
 
 **This is a known limitation of the shipped design, not an open bug**, and it is bounded and
 reproducible rather than vague. The one complete fix is **horizontal**: placing the bubble *beside* the
@@ -871,6 +884,47 @@ pet that is lost.
 What *is* guaranteed, and what the checklist tests, is that the run and the phase timer agree: the pet
 completes the run it declares and is not culled mid-window, in either direction. The edge and the speed
 are the recorded residual, not a pass criterion.
+
+### The third departure: §8's held panel side is safe in the middle of a leg, not at its ends
+
+§8 justifies holding the panel's side through a leg with the assertion that "mid-leg the pet is far from both
+edges, where either side fits". That is true of a leg that stays in the middle of the window and **false of a
+full crossing**, because "fits" is a fact about the *painted* position and the held side is not.
+
+The two conditions, with `W = 1280` (this machine's window), a `w-[240px]` panel plus its `mr-3`/`ml-3` 12px
+margin, and `PET_WIDTH / 2 = 72px` of clearance for the pet's own box at the other end:
+
+- the panel fits on the pet's **left** while `x ≥ 324px` — **253 grid**;
+- it fits on the pet's **right** while `x ≤ 956px` — **747 grid**.
+
+`wanderTarget` draws from the safe box, which on this window runs from `x = 56` to `x = 944` grid, so a leg
+from `x = 944` to `x = 56` is a draw it can produce — and it needs the left side at its start and the right
+side at its end, because at `x = 944` only the left fits and at `x = 56` only the right does. **No single side
+fits both ends of a full crossing.**
+
+Held, as §8 holds it, the panel is therefore still on the pet's left as the pet arrives at the left of the
+window: it hangs progressively past the window's left edge over the leg's **last ~22% of distance** (from
+`x = 253` grid to the target), and is **entirely off screen** for its final ~1% (`x ≤ 66` grid, where the
+panel's right edge crosses the window's edge at 0). Because a leg's transition is `ease-out`, that tail takes
+far longer than its share of the distance: on a full crossing the overhang lasts **about 1.45s of the leg's
+3.55s** — the entirely-off-screen part being its last ~0.3s — and it snaps to the correct side when the leg
+settles and `travelling` falls false.
+
+**It is not fixed, and no *side rule* of the kind §8 defines can avoid it.** The window has a wide middle
+where both sides fit (`253 ≤ x ≤ 747` grid), so a flip anywhere in there is safe, and the only rule that
+avoids the overhang entirely is a flip timed to the pet's *painted* crossing of `x = 253`. That is exactly the
+quantity TS cannot read while CSS owns the interpolation — the constraint §5.2 already states, and the reason
+§6.1's departure exists at all — so such a flip is a schedule computed from a guessed easing: a heuristic, and
+a visible mid-leg jump taken on that guess. The alternatives are worse rather than better: computing the side
+from the leg's **target** moves the same overhang to the leg's *start* — keyed off the target `x = 56` the
+panel would be on the pet's right for the whole walk, hanging off the right edge through its first ~22% of
+distance and by as much as **252px** at the leg's first frame, `x = 944` — and clamping the panel into the
+window instead of holding it to the pet puts it over the pet, which is the one thing §9 forbids for the bubble
+and §8 exists to prevent for the panel. Holding the side keeps the panel attached and the overhang bounded to
+the tail of a crossing, so it is **accepted and recorded rather than fixed**.
+
+The checklist states it as a limitation too (its closing note, and the third recorded limitation there) so a
+tester who meets it in ordinary roaming does not file it as a regression; it is not a pass criterion.
 
 ### The shape of this evidence
 
