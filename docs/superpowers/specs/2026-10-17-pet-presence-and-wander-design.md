@@ -1,6 +1,10 @@
 # Sprite pet — presence, wander, and the bubble
 
-**Status:** design, awaiting approval. Extends
+**Status:** approved and implemented, 2026-10-17, on `feat/sprite-pet-overlay`; the
+manual acceptance checklist that every task deferred its visual verification into is
+the `## Manual acceptance checklist` section of
+[the plan](../plans/2026-10-17-pet-presence-and-wander.md), and §14 records the one
+place the build departed from this document. Extends
 `2026-10-16-sprite-pet-overlay-design.md` (hereafter **the base spec**), whose
 phases 1–3 have shipped on `feat/sprite-pet-overlay`.
 
@@ -617,10 +621,19 @@ than it sounds).
   repositioning, not a rework of the message lifecycle.
 
 **Non-goal, recorded because it is the obvious next thought:** the bubble still
-does not fade or shrink near the top of the screen. The pet's `y` clamp already
-keeps its feet 156px down, so a bubble above the head is on screen at the
-pet's highest reachable position — but the *bubble's* own height is content
-dependent, and this design does not add a second clamp for it.
+does not fade or shrink near the top of the screen, and this design adds no second
+*style* rule for that band.
+
+**Its stated reason was wrong, and the build does not rely on it (§14).** The
+original parenthetical here read that "the pet's `y` clamp already keeps its feet
+156px down, so a bubble above the head is on screen at the pet's highest reachable
+position". The first half is true and the conclusion does not follow: the clamp floors
+the pet's **feet**, so at that position the pet's **head** sits at 0 — the window's
+top edge — and the room above it is zero. The anchor this section specifies puts the
+bubble's bottom edge 8px above that head, i.e. at −8px, which is the **entire message
+off screen at every message length**, not merely a long one. The shipped bubble
+therefore measures its own height and picks between this section's two anchors instead
+of assuming the first one fits. That change, its residual and its evidence are §14.
 
 ---
 
@@ -735,3 +748,85 @@ Two of these are worth a sentence of their own for whoever plans from this:
   whether the stats survive the pet's absence is a judgement about what the app
   is for, and the ruling leans on the base spec's own framing (§1: live stats
   over a game) rather than on anything the user said.
+
+---
+
+## 14. Implemented, and what the build changed
+
+Approved and implemented on 2026-10-17, on `feat/sprite-pet-overlay`, as the eight tasks of
+`2026-10-17-pet-presence-and-wander.md`. The manual acceptance checklist those tasks deferred their
+visual verification into is that plan's `## Manual acceptance checklist`, and it is the pointer this
+status line exists to give.
+
+**Everything in this document was implemented as written except §9's non-goal, which was overridden
+during implementation because its stated premise is false.** That is stated rather than implied,
+because a reader cannot otherwise tell "implemented exactly" from "this document was never
+revisited". The one departure, its residual, and the shape of its evidence follow.
+
+### The override: the bubble's anchor is a measurement, not an assumption
+
+§9's non-goal reasoned that no clamp was needed because the pet's `y` clamp keeps its feet 156px down,
+"so a bubble above the head is on screen at the pet's highest reachable position". The clamp floors
+`--y`, and `--y` is the pet's **feet** — so at the highest reachable position the *head* sits at 0,
+the window's top edge, and the room above it is exactly zero. §9's anchor places the bubble's bottom
+edge 8px above that head, i.e. at −8px, which puts the whole message off screen at *every* message
+length (an empty band is empty whatever is placed in it), not only at long ones. The premise was
+therefore false in the direction that mattered, and the non-goal's conclusion was unsafe.
+
+The shipped behaviour measures the bubble's own box and chooses between §9's two anchors: above the
+head when the room there can hold it, the window's bottom-centre when it cannot. The comparison counts
+the bounce's quarter (`BOUNCE_LIFT_RATIO`), because a transform is invisible to layout and a bubble
+placed flush with the available room would spend its three talking seconds with its top quarter past
+the window's edge. The measurement is the bubble's own, taken in a layout effect on the element it is
+about to place and re-read per message, so no message is drawn at one anchor and then seen to jump to
+the other.
+
+This is a deviation from the design and it is recorded as one: the *rule* §9 states for the bubble
+(above the head; never covering the pet) is unchanged, and what changed is how the bubble decides it
+can honour the first half.
+
+### The residual, with its number
+
+The window anchor keeps the message whole and inside the window, which is §9's stated priority. It is
+not guaranteed to keep the message clear of the *pet*. With `h_b` the message's height and `headroom`
+the room above the pet's head (`0 ≤ headroom ≤ H − 156`, `H` the window's height in px):
+
+| demand | bound |
+|---|---|
+| the pet anchor fits above the head | `h_b ≤ headroom − 8` |
+| the window anchor is clear of the pet | `h_b ≤ H − 268 − headroom` |
+| **no vertical placement exists at all** | `h_b > max(headroom − 8, H − 268 − headroom)` |
+
+The shipped rule covers the pet wherever the two demands do not meet, and they meet at
+
+```
+min over headroom of max(headroom − 8, H − 268 − headroom) = (H − 276) / 2
+                                                   at  headroom = (H − 260) / 2
+```
+
+which is **278px at `headroom = 286`** on this machine's 832px-tall window — roughly **13 lines, ~70
+words** at `w-[260px]` with `text-sm` and `leading-snug`. **A message longer than that, with the pet
+standing about 286px down, can be laid over the pet by the window anchor, because no vertical position
+exists there at all**: the two bands a box this wide could occupy are what the pet leaves above and
+below it, and both are shorter than the message. A third vertical position below the pet's feet was
+considered and rejected — it wins only in a band about 5.4 lines tall and narrows the failure rather
+than closing it.
+
+**This is a known limitation of the shipped design, not an open bug**, and it is bounded and
+reproducible rather than vague. The one complete fix is **horizontal**: placing the bubble *beside* the
+pet, where a 1280px window has room (260px bubble, 144px pet). Nothing structural blocks it — `--x` is
+already published on the coordinate wrapper and the bubble's own clamp already reads it — so the change
+needs only a decision about **which side**, plus the placement rule §9 does not currently define. It
+changes what the bubble *is* (an attached speech balloon rather than a message area), so it belongs to
+a future decision rather than to this increment.
+
+### The shape of this evidence
+
+**None of the layout in §9, §8.1 or §6.2 has automated coverage, and none can have any here.** The
+suite is `environment: "node"` with no renderer and no testing library, so `presence.ts` — the pure
+half of this increment — is covered hard, and the rendering half is not covered at all: nothing
+asserts that the bubble fits above the pet, that the window anchor is chosen when it does not, that a
+switch of anchors is a cut rather than a slide, or that the panel takes its corner home. The plan's
+manual acceptance checklist is therefore the increment's **only execution of this layout on the
+shipping engine** — WebKit, which has run none of it before — and it, not the test suite, is where
+these claims are settled.
