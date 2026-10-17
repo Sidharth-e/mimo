@@ -408,9 +408,28 @@ export function Pet() {
   // rig and not an early return** (spec §9): the bubble now lives in the wrapper beside the rig,
   // and a message must never be lost to the pet's absence — the latch is absolute (§4 row 1), so
   // an answer arriving while the pet is latched away would be invisible if this returned early.
-  // The wrapper therefore renders in every phase, and the bubble reads this one bit to choose
-  // between its two anchors.
+  // The wrapper therefore renders in every phase, and the bubble is one of its children in all of
+  // them: this bit and `headroom` below are the two facts it anchors from.
   const petDrawn = phase !== "out";
+
+  // The room the bubble has above the pet's head, in CSS pixels, or `null` when the pet is not on
+  // screen at all — §9's other anchor. It is **derived from data, not read off the rig**: `--y` is
+  // this file's own expression for the pet's *feet*, `clamp(PET_HEIGHT px, y%, 100%)`, and `y%` is
+  // never above 100%, so the clamp is a floor and nothing else — the rendered feet are
+  // `max(PET_HEIGHT, (y / GRID_MAX) · innerHeight)`, and the head is that less the pet's own box.
+  // `window.innerHeight` here is the same read the wrapper's percentages and `useLegs` make, and it
+  // is as safe here as there: `resizable: false`, and this is computed *before* the commit that
+  // writes the position rather than after it.
+  //
+  // It is handed to the bubble rather than answered here because the question it settles — does the
+  // room hold the message? — needs the bubble's own height, and only the bubble can measure that:
+  // its text wraps inside a fixed 260px, so its height is a fact about the message and nothing in
+  // this file. The question is not academic: the floor above puts the head at the window's top edge
+  // for a pet standing high, which leaves no room at all, and a bubble anchored there would be
+  // entirely off screen at *every* message length rather than only at long ones.
+  const headroom = petDrawn
+    ? Math.max(PET_HEIGHT, (legs.target.y / GRID_MAX) * window.innerHeight) - PET_HEIGHT
+    : null;
 
   // Spec §8.3's two flip rules compose only for a sheet whose directional rows share a
   // facing. This sheet's do not — it is drawn largely facing left — so `resolveSprite` fixes
@@ -590,9 +609,11 @@ export function Pet() {
         </div>
       ) : null}
       {/* The message's own surface, and the only reason this wrapper exists in `out` (spec §9): it
-          anchors above the pet's head while the pet is drawn and at the window's bottom centre
-          while it is not, so a message is never lost to the latch. */}
-      <SpeechBubble anchor={petDrawn ? "pet" : "window"} />
+          anchors above the pet's head while the room there can hold the message and at the window's
+          bottom centre otherwise, so a message is neither lost to the latch nor pushed off the top
+          edge by a pet standing high in the window. `headroom` is that room; the comparison is the
+          bubble's, because only the bubble knows how tall the message is. */}
+      <SpeechBubble headroom={headroom} />
     </div>
   );
 }
