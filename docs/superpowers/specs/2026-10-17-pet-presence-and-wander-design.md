@@ -784,9 +784,11 @@ the window's edge. The measurement is the bubble's own, taken in a layout effect
 about to place and re-read per message, so no message is drawn at one anchor and then seen to jump to
 the other.
 
-This is a deviation from the design and it is recorded as one: the *rule* §9 states for the bubble
-(above the head; never covering the pet) is unchanged, and what changed is how the bubble decides it
-can honour the first half.
+This is a deviation from the design and it is recorded as one: the *rule* §9 states for the bubble — above
+the head, and never covering the pet — is unchanged, and what changed is how the bubble decides it can
+honour the first half. Both halves carry §9's own qualifications rather than a bare restatement: the first
+is "above the head *when the message fits there*", and the second is qualified by the residual below, which
+concedes the one band where the pet can be covered.
 
 ### The residual, with its number — and the unit it is in
 

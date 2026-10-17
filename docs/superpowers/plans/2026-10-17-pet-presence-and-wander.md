@@ -658,7 +658,16 @@ both ways.
 This is the check for the *recovery* property, and the property is what ships: **the run and the phase
 timer agree.** The pet completes the run it declared, reaches an edge, and is gone — it must **not vanish
 mid-window**, with the sprite still visible, which is §6.1's named symptom and the failure this machinery
-was built to prevent. Then press `⌃⌥H`, `⌃⌥P` or `⌃⌥D` and it must come back.
+was built to prevent. Then bring it back: **`⌃⌥P` or `⌃⌥D` once, or `⌃⌥H` *twice*.**
+
+**`⌃⌥H` once does not bring it back here, and that is not a defect.** 3b's action hides the pet by the
+*away* rule with the latch still on — `cursorVisible` is `true`, which is why the pet is being run out at all
+— so one `⌃⌥H` is the latch switching **off** (`store.ts`'s `toggleCursorVisible`), which is `hidden` by
+`resolvePresence`'s row 1, and nothing renders in either state, so the two are indistinguishable on screen.
+The second press turns `cursorVisible` back on and, being a gesture, is stamped (`requestedAt`), so row 7's
+hold parks the pet in for `EXPLICIT_HOLD_S`. Item 1 is the genuinely different case and does **not**
+contradict this: there the tester presses `⌃⌥H` first, so `cursorVisible` is already `false` and a single
+press *is* the summon. The two items differ in which state the pet is hiding *from*, not in what the key does.
 
 - *Known limitation, not part of this pass or fail* — **the edge and the speed.** The exit's side and its
   duration come from the leg's **destination**, not from where the pet is painted (`legs.origin` is
@@ -667,11 +676,13 @@ was built to prevent. Then press `⌃⌥H`, `⌃⌥P` or `⌃⌥D` and it must c
   "nearer side edge" — and may **sprint**, worst case about **8× `PET_SPEED_PX_PER_S`** (a pet picked up at
   `x = 56` walking to `x = 944` declares 524ms for a walk that truly takes 4075ms). Both are shipped,
   accepted and bounded (Task 6's Finding K; spec §14), and **both are expected here**: a tester who reports
-  either as a defect is reporting the residual, not a regression. The side is still frozen when the run
-  begins, so the pet must not *turn around* mid-run.
-- *What would be a defect:* the pet disappearing before it reaches the edge; the pet reaching the edge and
-  staying there (a run whose phase timer never fired); or the pet ignoring the interruption and finishing
-  the old leg at the far side of the screen.
+  either as a defect is reporting the residual, not a regression.
+- *What would be a defect* — four things, each of them visible on screen and none of them the crossing
+  recorded above: the pet **vanishing mid-window** with the sprite still partly visible (that is §6.1's named
+  symptom); the pet **stopping where it stands and staying on screen** instead of completing its run off the
+  edge — the away rule's exit never took; the pet **turning around mid-run**, since the side is frozen when
+  the run begins, so a pet that heads right and then leaves by the left edge has lost it; or the pet **not
+  coming back at all** when summoned by one of the routes above.
 
 4. **Foot-slide** (spec §7.3). Watch a long leg, and **touch nothing** while you watch — a mouse move turns
    it into 3b's interrupted case.
@@ -689,19 +700,23 @@ was built to prevent. Then press `⌃⌥H`, `⌃⌥P` or `⌃⌥D` and it must c
 
 6. **The bubble** (spec §9). This item tests the horizontal axis **and the vertical one**; the vertical one
    is where the increment had a defect.
-   **What the keyboard can trigger is one fixed message.** `⌃⌥T` shows
-   "Testing, one two three! Ready to help on your screen." (`useAssistant.ts:62-68`) — two lines, ~59px —
-   and only when no message is already live. That is enough for every criterion below, because a headroom of
-   zero fails the fit test whatever the message's length. A *long* message needs a real assistant answer
-   (`⌥Space`, with the assistant configured), which is the only route to one.
-   - **Left and right**: `⌃⌥F`, then move the pointer to the **far left** of the screen; `⌃⌥T`. Repeat at the
-     **far right**. *Expected:* the bubble sits above the head, never on the face, and stays inside the
-     window's side edges.
-   - **Top**: `⌃⌥F`, move the pointer to the **very top of the screen**, then `⌃⌥T`. *Expected:* **the bubble
-     is fully visible** — with the pet's head at the window's top edge there is no room above it, so the
-     bubble switches to the window's bottom-centre — and, with the fixed two-line message, it does not cover
-     the pet. (Anchored above the head there, it would be **entirely** off screen at every message length;
-     that was the bug.)
+   **Position the pet with `⌃⌥P`, not `⌃⌥F`.** Both put the pet at the pointer, but `⌃⌥F` *also* writes its
+   own message — "Following your mouse" (`store.ts`'s `toggleFollowMouse`) — and `⌃⌥T` writes only into an
+   empty slot (`if (!store.bubble)`, `useAssistant.ts:62`), so with `⌃⌥F` first you would never see the
+   sentence described below. `⌃⌥P` moves the pet without touching the bubble, so `⌃⌥T` still lands.
+   **What `⌃⌥T` can trigger is one fixed message.** "Testing, one two three! Ready to help on your screen."
+   (`useAssistant.ts:62-68`) — two lines, ~59px — and only when no message is already live; if one is, wait
+   out its `BUBBLE_TTL_MS = 20s`. That is enough for every criterion below, because a headroom of zero fails
+   the fit test whatever the message's length. A *long* message needs a real assistant answer (`⌥Space`,
+   with the assistant configured), which is the only route to one.
+   - **Left and right**: move the pointer to the **far left** of the screen, press `⌃⌥P`, let the pet arrive,
+     then `⌃⌥T`. Repeat at the **far right**. *Expected:* the bubble sits above the head, never on the face,
+     and stays inside the window's side edges.
+   - **Top**: move the pointer to the **very top of the screen**, press `⌃⌥P`, let the pet arrive, then
+     `⌃⌥T`. *Expected:* **the bubble is fully visible** — with the pet's head at the window's top edge there
+     is no room above it, so the bubble switches to the window's bottom-centre — and, with the fixed
+     two-line message, it does not cover the pet. (Anchored above the head there, it would be **entirely**
+     off screen at every message length; that was the bug.)
    - *Known limitation, not part of this pass or fail* — and, stated plainly, **not exercised by this
      checklist at all.** A message whose *text* is taller than **222px, about 10.5 lines or ~57 words** at
      `w-[260px]`, with the pet standing about 286px down, can still be drawn over the pet by the window
@@ -724,12 +739,19 @@ was built to prevent. Then press `⌃⌥H`, `⌃⌥P` or `⌃⌥D` and it must c
 
 9. **Hot machine, and the cancel that goes with it** (spec §4.3–§4.4, `Review Focus 4`) — the one item whose
    trigger is not a hotkey, so here is the method. The tone is `hot` at **90% CPU or memory, or 92°C**
-   (`HOT_PERCENT` / `HOT_CELSIUS`, `tone.ts`), so from another terminal start a load that begins *after* the
-   pet is already walking — e.g. `sleep 25; for i in $(seq 1 8); do yes > /dev/null & done` — then leave the
-   machine alone (`sleep` is not input; that is what lets the pet roam) and watch. Kill it with
-   `pkill yes` to cool. If 90% is not reachable on this machine, say so in the report and skip the item
-   rather than half-running it: `Review Focus 4`'s behaviour has no automated test anywhere, so this is its
-   only execution.
+   (`HOT_PERCENT` / `HOT_CELSIUS`, `tone.ts`), and the CPU reading is **whole-machine**
+   (`system.global_cpu_usage()`, `stats.rs:95`) rather than per-process — so the load has to be sized to the
+   machine, and on this one's **10 cores** a single-digit number of spinners is not enough: eight `yes`
+   processes peak at about **80%**, which is `warn`, not `hot`, and produces no slump. From another terminal,
+   started **after the pet is already walking**:
+   `sleep 25; for i in $(seq 1 16); do yes > /dev/null & done` — leave it ~10s so the sampler (one reading a
+   second) catches up, then **read the panel's own `cpu` gauge and confirm it is at 90 or above *before* you
+   watch for anything**. `sleep` is not input, so the pet keeps roaming while the machine heats. `pkill yes`
+   to cool.
+   **Whether it actually got hot is part of the check, not a precondition for it.** If the gauge stays below
+   90 with 16 spinners running, this item **does not pass**: record it in the report as unexecuted, with the
+   peak number you saw, instead of moving on quietly. `Review Focus 4`'s behaviour has no automated test
+   anywhere, so this item is its only execution, and an unexecuted item has to be visible as one.
    - *Expected:* the pet **stops where it stands and slumps** — it must not glide on to its target and slump
      there, and the pose and the motion must agree.
    - Then let it cool and wait for the next leg. *Expected, both halves:* the next leg starts **from where it
