@@ -668,7 +668,7 @@ either of the *other* two failures the exit introduced, which are different thin
 **silently never fires** and leaves the pet frozen half-off-screen mid-run. A pet *culled while it is visibly
 still travelling* — the phase timer and the run disagreeing — is this item's failure, and neither of those.
 §6.3's failsafe is aimed at the other two, the frozen transition being the first of item 11's three WebKit
-signatures (`:842-845`), which is where those are hunted. Then bring it back:
+signatures (`:845-849`), which is where those are hunted. Then bring it back:
 **`⌃⌥P` or `⌃⌥D` once, or `⌃⌥H` *twice*.**
 
 **`⌃⌥H` once does not bring it back here, and that is not a defect.** 3b's action hides the pet by the
