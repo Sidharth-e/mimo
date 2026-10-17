@@ -3,8 +3,8 @@
 **Status:** approved and implemented, 2026-10-17, on `feat/sprite-pet-overlay`; the
 manual acceptance checklist that every task deferred its visual verification into is
 the `## Manual acceptance checklist` section of
-[the plan](../plans/2026-10-17-pet-presence-and-wander.md), and §14 records the one
-place the build departed from this document. Extends
+[the plan](../plans/2026-10-17-pet-presence-and-wander.md), and §14 records the two
+places the build departed from this document. Extends
 `2026-10-16-sprite-pet-overlay-design.md` (hereafter **the base spec**), whose
 phases 1–3 have shipped on `feat/sprite-pet-overlay`.
 
@@ -610,10 +610,12 @@ than it sounds).
   would silently delete that, and the latch is absolute (§4 row 1), so an answer
   arriving while the pet is latched away would be invisible.
   The rule is therefore: the bubble renders whenever there is a message,
-  **anchored above the pet when the pet is on screen, and at the window's
-  bottom-centre when it is not** — the second anchor being exactly where the
-  non-pinned bubble sits today. No behaviour is removed, and the pet still
-  cannot be covered.
+  **anchored above the pet when the pet is on screen *and the message fits there*, and at the window's
+  bottom-centre otherwise** — the second anchor being exactly where the
+  non-pinned bubble sits today. Whether it fits is measured rather than assumed: the room above the
+  head is zero at the pet's highest reachable position, so the first half is a comparison the bubble
+  makes against its own height (§14, which also records the one band where neither anchor clears the
+  pet). No behaviour is removed.
   One consequence worth stating: a pending confirmation is *also* asked by
   `ConfirmAction`, which is a separate always-visible surface, so the answer to
   "does hiding the pet hide the question?" is no.
@@ -758,10 +760,11 @@ Approved and implemented on 2026-10-17, on `feat/sprite-pet-overlay`, as the eig
 visual verification into is that plan's `## Manual acceptance checklist`, and it is the pointer this
 status line exists to give.
 
-**Everything in this document was implemented as written except §9's non-goal, which was overridden
-during implementation because its stated premise is false.** That is stated rather than implied,
-because a reader cannot otherwise tell "implemented exactly" from "this document was never
-revisited". The one departure, its residual, and the shape of its evidence follow.
+**Everything in this document was implemented as written except in two places, both recorded below:
+§9's non-goal, which was overridden because its stated premise is false, and §6.1's "nearer side edge",
+which is not honoured mid-leg.** That is stated rather than implied, because a reader cannot otherwise
+tell "implemented exactly" from "this document was never revisited". Each departure, its residual and
+the shape of its evidence follow; the §6.1 one is bounded in the same way, with its own number.
 
 ### The override: the bubble's anchor is a measurement, not an assumption
 
@@ -785,17 +788,29 @@ This is a deviation from the design and it is recorded as one: the *rule* §9 st
 (above the head; never covering the pet) is unchanged, and what changed is how the bubble decides it
 can honour the first half.
 
-### The residual, with its number
+### The residual, with its number — and the unit it is in
 
 The window anchor keeps the message whole and inside the window, which is §9's stated priority. It is
-not guaranteed to keep the message clear of the *pet*. With `h_b` the message's height and `headroom`
-the room above the pet's head (`0 ≤ headroom ≤ H − 156`, `H` the window's height in px):
+not guaranteed to keep the message clear of the *pet*.
 
-| demand | bound |
-|---|---|
-| the pet anchor fits above the head | `h_b ≤ headroom − 8` |
-| the window anchor is clear of the pet | `h_b ≤ H − 268 − headroom` |
-| **no vertical placement exists at all** | `h_b > max(headroom − 8, H − 268 − headroom)` |
+**Read the fit test's own unit before the numbers**, because a factor of 1.25 lives in it and quoting
+the wrong one understates the band by that factor. The shipped comparison is verbatim
+(`SpeechBubble.tsx:150`):
+
+```ts
+height * (1 + BOUNCE_LIFT_RATIO) + BUBBLE_GAP_PX <= headroom     // BOUNCE_LIFT_RATIO = 0.25
+```
+
+So the compared quantity is the message's text height **lifted by the bounce's quarter**. Write
+`h_b` for the message's text height — what "lines" converts to — and `h_l = 1.25 · h_b` for the lifted
+height the code compares, and let `headroom` be the room above the pet's head
+(`0 ≤ headroom ≤ H − 156`, `H` the window's height in px):
+
+| demand | bound, lifted units (`h_l`) | bound, text height (`h_b`) |
+|---|---|---|
+| the pet anchor fits above the head | `h_l ≤ headroom − 8` | `h_b ≤ (headroom − 8) / 1.25` |
+| the window anchor is clear of the pet | `h_l ≤ H − 268 − headroom` | `h_b ≤ (H − 268 − headroom) / 1.25` |
+| **no vertical placement exists at all** | `h_l > max(headroom − 8, H − 268 − headroom)` | `h_b > max(headroom − 8, H − 268 − headroom) / 1.25` |
 
 The shipped rule covers the pet wherever the two demands do not meet, and they meet at
 
@@ -804,21 +819,56 @@ min over headroom of max(headroom − 8, H − 268 − headroom) = (H − 276) /
                                                    at  headroom = (H − 260) / 2
 ```
 
-which is **278px at `headroom = 286`** on this machine's 832px-tall window — roughly **13 lines, ~70
-words** at `w-[260px]` with `text-sm` and `leading-snug`. **A message longer than that, with the pet
-standing about 286px down, can be laid over the pet by the window anchor, because no vertical position
-exists there at all**: the two bands a box this wide could occupy are what the pet leaves above and
-below it, and both are shorter than the message. A third vertical position below the pet's feet was
-considered and rejected — it wins only in a band about 5.4 lines tall and narrows the failure rather
-than closing it.
+which is **278px at `headroom = 286`** on this machine's 832px-tall window. **That 278px is in lifted
+units** — it is the quantity the fit test compares — and the same threshold in the message's actual
+text height is `(H − 276) / 2.5` = **222px, roughly 10.5 lines or ~57 words** at `w-[260px]` with
+`text-sm` and `leading-snug` (19.25px per line, 20px of `py-2.5`). 278 = 1.25 × 222.4; the smaller
+number is the one that describes a message, and it is the one to quote.
+
+**A message taller than that, with the pet standing about 286px down, can be laid over the pet by the
+window anchor, because no vertical position exists there at all**: the two bands a box this wide could
+occupy are what the pet leaves above and below it, and both are shorter than the message. A third
+vertical position below the pet's feet was considered and rejected — it wins only in a band about 5.4
+lines tall and narrows the failure rather than closing it. Beyond `H − 112` = 720px tall (~36 lines,
+~190 words) the window anchor itself pokes past the top edge, and beyond 832px nothing can be wholly on
+screen.
 
 **This is a known limitation of the shipped design, not an open bug**, and it is bounded and
 reproducible rather than vague. The one complete fix is **horizontal**: placing the bubble *beside* the
 pet, where a 1280px window has room (260px bubble, 144px pet). Nothing structural blocks it — `--x` is
 already published on the coordinate wrapper and the bubble's own clamp already reads it — so the change
-needs only a decision about **which side**, plus the placement rule §9 does not currently define. It
-changes what the bubble *is* (an attached speech balloon rather than a message area), so it belongs to
-a future decision rather than to this increment.
+needs only a decision about **which side**, plus the placement rule §9 does not currently define (a
+side rule needs its own fit test and a fallback for when neither side has room). It changes what the
+bubble *is* (an attached speech balloon rather than a message area), so it belongs to a future decision
+rather than to this increment.
+
+### The second departure: §6.1's "nearer side edge" is not honoured mid-leg
+
+§6.1 promises that `hidden` and `aside` run the pet to the **nearer** side edge, and §5.2 promises
+**one** speed. Neither survives an interruption in the middle of a leg, and this is the same class of
+limitation as the bubble's: the model cannot read where the pet is painted.
+
+The exit's side, its target and its duration are all computed from `legs.origin`, which is
+`frozen ?? leg.armedFor` — **a target, not the painted position**. Mid-leg it is the leg's
+*destination*, so:
+
+- the pet can leave by the edge nearer its **destination**, which for a pet picked up far into a long
+  leg is **possibly the farther edge** — against §6.1's "nearer side edge";
+- the declared duration is measured from that destination, so interrupting a leg the pet is walking
+  *toward* makes it **sprint**: worst case **≈8× `PET_SPEED_PX_PER_S`** (pet painted at `x = 56`, leg
+  target `x = 944`; 524ms declared against a true 4075ms walk).
+
+Both are consequences of the origin rule §5.2 and §6.2 require — it is what makes the run's transition
+duration and the phase timer the same arithmetic on the same two points, which is what keeps the pet
+from vanishing mid-window — and both are **accepted and bounded rather than fixed** (Finding K). The
+one place that could know the painted position is a DOM read per leg, and the design spends its single
+read on §4.4's cancel instead. The complete fix would be that read, or a position source the browser
+owns; neither is in this increment, and the symptom is a run that starts from the wrong place, not a
+pet that is lost.
+
+What *is* guaranteed, and what the checklist tests, is that the run and the phase timer agree: the pet
+completes the run it declares and is not culled mid-window, in either direction. The edge and the speed
+are the recorded residual, not a pass criterion.
 
 ### The shape of this evidence
 
@@ -829,4 +879,6 @@ asserts that the bubble fits above the pet, that the window anchor is chosen whe
 switch of anchors is a cut rather than a slide, or that the panel takes its corner home. The plan's
 manual acceptance checklist is therefore the increment's **only execution of this layout on the
 shipping engine** — WebKit, which has run none of it before — and it, not the test suite, is where
-these claims are settled.
+these claims are settled. One consequence of §6.1's departure being a limitation rather than a bug: the
+checklist states it as a limitation too, so a tester does not file the accepted residual as a defect.
+
