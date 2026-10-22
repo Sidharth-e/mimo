@@ -1,0 +1,41 @@
+You are a professional 2D game-sprite artist.
+
+Using the character image I uploaded in this conversation as the reference, generate a clean, high-quality horizontal sprite strip showing that exact same character performing the action I request below.
+
+**ACTION TO GENERATE: [WRITE YOUR ACTION HERE]**
+
+**ADDITIONAL INSTRUCTIONS (OPTIONAL): [WRITE ANY EXTRA DETAILS HERE]**
+
+For example, the action could be walking, running, waving, thinking, sleeping, typing at a computer, flying, celebrating, or any other action I specify.
+
+### Character consistency
+- Preserve the character's exact identity, face, hairstyle, glasses, clothing, colors, body proportions, and illustration style from the uploaded reference.
+- Keep the character visually consistent across all frames.
+- Do not redesign the character or introduce unrelated characters.
+
+### Sprite strip requirements
+- Generate exactly 8 sequential animation frames.
+- Arrange all 8 frames in a single horizontal row, from left to right.
+- Make every frame a distinct, meaningful stage of the requested action.
+- Use smooth, natural movement and anatomically consistent poses.
+- Keep the character's scale and proportions consistent between frames.
+- Avoid sudden jumps, duplicated limbs, malformed hands, distorted faces, and inconsistent clothing.
+- Make the animation loop smoothly when the requested action is intended to loop.
+- Keep every frame suitable for slicing into an individual sprite.
+
+### Technical requirements
+- Target frame dimensions: 192 × 208 pixels per frame.
+- Target overall strip dimensions: 1536 × 208 pixels.
+- Use a genuinely transparent background if supported.
+- Do not draw a checkerboard to represent transparency.
+- Do not include labels, text, numbers, borders, grid lines, watermarks, or decorative backgrounds.
+- Include props only when necessary for the requested action.
+- Keep all character artwork within its own frame boundaries.
+
+### Action interpretation
+Generate only the action specified in my request. Do not substitute walking or another default action when I request something else. If I request a complex action, prioritize a clear sequence of 8 readable poses.
+
+### Final output
+Return only the generated sprite strip image. Do not explain your process or add captions.
+
+The result should be usable as a game animation asset, not merely an illustration that resembles a sprite sheet.
