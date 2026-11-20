@@ -3,11 +3,22 @@ import axios, { AxiosError } from "axios";
 import { fetchOllamaApiKey } from "./tauri";
 
 const OLLAMA_BASE_URL = "https://ollama.com";
-const REQUEST_TIMEOUT_MS = 90_000;
+const REQUEST_TIMEOUT_MS = 60_000;
 
 export class MissingApiKeyError extends Error {
   constructor() {
     super("No Ollama API key configured. Add one in mimo settings.");
+  }
+}
+
+export class OllamaApiError extends Error {
+  readonly status?: number;
+  readonly retryable: boolean;
+
+  constructor(message: string, opts?: { status?: number; retryable?: boolean }) {
+    super(message);
+    this.status = opts?.status;
+    this.retryable = opts?.retryable ?? false;
   }
 }
 
@@ -41,17 +52,33 @@ ollamaClient.interceptors.response.use(
   (response) => response,
   (error: unknown) => {
     if (error instanceof AxiosError) {
+      if (error.code === "ERR_CANCELED") {
+        return Promise.reject(error);
+      }
       const status = error.response?.status;
       if (status === 401 || status === 403) {
-        return Promise.reject(new Error("Ollama rejected the API key."));
+        return Promise.reject(new OllamaApiError("Ollama rejected the API key.", { status }));
       }
       if (status === 429) {
-        return Promise.reject(new Error("Ollama rate limit reached. Try again shortly."));
+        return Promise.reject(
+          new OllamaApiError("Ollama rate limit reached. Try again shortly.", {
+            status,
+            retryable: true,
+          }),
+        );
       }
       if (error.code === "ECONNABORTED") {
-        return Promise.reject(new Error("The request to Ollama timed out."));
+        return Promise.reject(
+          new OllamaApiError("The request to Ollama timed out.", { retryable: true }),
+        );
       }
-      return Promise.reject(new Error(`Ollama request failed${status ? ` (${status})` : ""}.`));
+      const retryable = status === undefined || status >= 500;
+      return Promise.reject(
+        new OllamaApiError(`Ollama request failed${status ? ` (${status})` : ""}.`, {
+          status,
+          retryable,
+        }),
+      );
     }
     return Promise.reject(error);
   },

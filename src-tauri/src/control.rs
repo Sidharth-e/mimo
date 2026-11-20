@@ -284,22 +284,22 @@ fn press_chord(enigo: &mut Enigo, chord: &str) -> Result<(), String> {
             .map_err(|error| error.to_string())?;
     }
     if !keys.is_empty() {
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(10));
     }
     let press_res = enigo
         .key(last, Direction::Press)
         .map_err(|error| error.to_string());
-    std::thread::sleep(Duration::from_millis(35));
+    std::thread::sleep(Duration::from_millis(15));
     let release_res = enigo
         .key(last, Direction::Release)
         .map_err(|error| error.to_string());
     if !keys.is_empty() {
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(10));
     }
     for modifier in keys.iter().rev() {
         let _ = enigo.key(*modifier, Direction::Release);
     }
-    std::thread::sleep(Duration::from_millis(45));
+    std::thread::sleep(Duration::from_millis(15));
     press_res.and(release_res)
 }
 
@@ -432,22 +432,22 @@ pub fn perform(action: Action) -> Result<(), String> {
             enigo
                 .move_mouse(sx, sy, Coordinate::Abs)
                 .map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(15));
             let clicks = if double { 2 } else { 1 };
             let btn: Button = button.into();
             for index in 0..clicks {
                 enigo
                     .button(btn, Direction::Press)
                     .map_err(|error| error.to_string())?;
-                std::thread::sleep(Duration::from_millis(45));
+                std::thread::sleep(Duration::from_millis(15));
                 enigo
                     .button(btn, Direction::Release)
                     .map_err(|error| error.to_string())?;
                 if index + 1 < clicks {
-                    std::thread::sleep(Duration::from_millis(75));
+                    std::thread::sleep(Duration::from_millis(35));
                 }
             }
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(15));
             Ok(())
         }
         Action::Drag {
@@ -463,12 +463,12 @@ pub fn perform(action: Action) -> Result<(), String> {
             enigo
                 .move_mouse(sx, sy, Coordinate::Abs)
                 .map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
             enigo
                 .button(Button::Left, Direction::Press)
                 .map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(35));
-            let steps = 12;
+            std::thread::sleep(Duration::from_millis(15));
+            let steps = 8;
             for step in 1..=steps {
                 if is_stopped() {
                     let _ = enigo.button(Button::Left, Direction::Release);
@@ -480,13 +480,13 @@ pub fn perform(action: Action) -> Result<(), String> {
                 let ix = sx + (ex - sx) * step / steps;
                 let iy = sy + (ey - sy) * step / steps;
                 let _ = enigo.move_mouse(ix, iy, Coordinate::Abs);
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(Duration::from_millis(8));
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
             let release_res = enigo
                 .button(Button::Left, Direction::Release)
                 .map_err(|error| error.to_string());
-            std::thread::sleep(Duration::from_millis(60));
+            std::thread::sleep(Duration::from_millis(15));
             release_res
         }
         Action::TypeText { text, press_return } => {
@@ -495,16 +495,16 @@ pub fn perform(action: Action) -> Result<(), String> {
             }
             let mut enigo = new_enigo()?;
             enigo.text(&text).map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
             if press_return {
                 enigo
                     .key(Key::Return, Direction::Press)
                     .map_err(|error| error.to_string())?;
-                std::thread::sleep(Duration::from_millis(35));
+                std::thread::sleep(Duration::from_millis(15));
                 enigo
                     .key(Key::Return, Direction::Release)
                     .map_err(|error| error.to_string())?;
-                std::thread::sleep(Duration::from_millis(45));
+                std::thread::sleep(Duration::from_millis(15));
             }
             Ok(())
         }
@@ -521,7 +521,7 @@ pub fn perform(action: Action) -> Result<(), String> {
                 enigo
                     .move_mouse(sx, sy, Coordinate::Abs)
                     .map_err(|error| error.to_string())?;
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(15));
             }
             let magnitude = amount.abs().clamp(1, MAX_SCROLL);
             let (length, axis) = match direction {
@@ -533,7 +533,7 @@ pub fn perform(action: Action) -> Result<(), String> {
             let result = enigo
                 .scroll(length, axis)
                 .map_err(|error| error.to_string());
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(15));
             result
         }
     }

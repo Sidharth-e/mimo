@@ -5,12 +5,13 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewWindow};
 use xcap::{
     Monitor,
-    image::{DynamicImage, ImageFormat, imageops::FilterType},
+    image::{DynamicImage, codecs::jpeg::JpegEncoder, imageops::FilterType},
 };
 
 use crate::control::{self, Action};
 
-const MAX_CAPTURE_WIDTH: u32 = 1280;
+const MAX_CAPTURE_WIDTH: u32 = 1024;
+const CAPTURE_JPEG_QUALITY: u8 = 72;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,9 +47,11 @@ fn capture_primary() -> Result<String, String> {
         image
     };
 
-    let mut buffer = Cursor::new(Vec::new());
-    DynamicImage::ImageRgb8(image.to_rgb8())
-        .write_to(&mut buffer, ImageFormat::Png)
+    let mut buffer = Cursor::new(Vec::with_capacity(64 * 1024));
+    let rgb = image.to_rgb8();
+    let mut encoder = JpegEncoder::new_with_quality(&mut buffer, CAPTURE_JPEG_QUALITY);
+    encoder
+        .encode_image(&rgb)
         .map_err(|error| error.to_string())?;
     Ok(STANDARD.encode(buffer.into_inner()))
 }
@@ -78,7 +81,7 @@ pub async fn perform_action(app: AppHandle, action: Action) -> Result<(), String
         let _ = set_interactive_state(&window, false);
     }
     tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::thread::sleep(std::time::Duration::from_millis(15));
         control::perform(action)
     })
     .await
@@ -139,10 +142,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn encodes_rgb_png_to_base64() {
-        let img = DynamicImage::new_rgb8(16, 16);
+    fn encodes_rgb_jpeg_to_base64() {
+        let img = DynamicImage::new_rgb8(16, 16).to_rgb8();
         let mut buffer = Cursor::new(Vec::new());
-        assert!(img.write_to(&mut buffer, ImageFormat::Png).is_ok());
+        let mut encoder = JpegEncoder::new_with_quality(&mut buffer, CAPTURE_JPEG_QUALITY);
+        assert!(encoder.encode_image(&img).is_ok());
         assert!(!STANDARD.encode(buffer.into_inner()).is_empty());
     }
 }

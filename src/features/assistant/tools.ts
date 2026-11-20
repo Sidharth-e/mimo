@@ -36,6 +36,13 @@ const scrollSchema = z.object({
   x: gridCoord.optional(),
   y: gridCoord.optional(),
 });
+const waitSchema = z.object({
+  ms: z.coerce.number().min(100).max(5000).default(500),
+});
+
+const ACTION_SETTLE_MS = 140;
+const LAUNCH_SETTLE_MS = 300;
+const BATCH_STEP_DELAY_MS = 60;
 
 const IMPORTANT_TASK_PATTERN =
   /\b(delete|deleting|remove|removing|trash|erase|erasing|clear|clearing|close|closing|quit|quitting|exit|exiting|save|saving|overwrite|overwriting|uninstall|reset|resetting|format|formatting|discard|discarding)\b/i;
@@ -78,9 +85,20 @@ function normalizeUrlInput(raw: string): string {
   return `https://${trimmed}`;
 }
 
-function delay(ms: number): Promise<void> {
+function delay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
-    window.setTimeout(resolve, ms);
+    const onAbort = () => {
+      window.clearTimeout(id);
+      resolve();
+    };
+    const id = window.setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -110,7 +128,13 @@ function isImportantAction(
   return false;
 }
 
-export type ToolOutcome = { result: string; images?: string[] };
+export type ToolOutcome = { result: string; images?: string[]; failed?: boolean };
+
+export type RunToolOptions = {
+  captureAfter?: boolean;
+  ensureNonInteractive?: boolean;
+  signal?: AbortSignal;
+};
 
 type ToolDefinition = {
   name: string;
@@ -118,7 +142,7 @@ type ToolDefinition = {
   parameters: Record<string, unknown>;
   controlsComputer: boolean;
   describe: (args: Record<string, unknown>) => string;
-  run: (args: Record<string, unknown>) => Promise<ToolOutcome>;
+  run: (args: Record<string, unknown>, opts: RunToolOptions) => Promise<ToolOutcome>;
 };
 
 const noParams = { type: "object", properties: {} };
@@ -131,9 +155,26 @@ const pointParams = {
   required: ["x", "y"],
 };
 
-async function act(action: OverlayAction): Promise<ToolOutcome> {
+function settleDelayFor(action: OverlayAction, captureAfter: boolean): number {
+  if (!captureAfter) {
+    return BATCH_STEP_DELAY_MS;
+  }
+  if (action.type === "open_app" || action.type === "open_url") {
+    return LAUNCH_SETTLE_MS;
+  }
+  return ACTION_SETTLE_MS;
+}
+
+async function act(action: OverlayAction, opts: RunToolOptions): Promise<ToolOutcome> {
+  const captureAfter = opts.captureAfter ?? true;
   await performAction(action);
-  await delay(450);
+  await delay(settleDelayFor(action, captureAfter), opts.signal);
+  if (opts.signal?.aborted) {
+    return { result: "stopped" };
+  }
+  if (!captureAfter) {
+    return { result: "action executed (batched; final screenshot will follow)" };
+  }
   try {
     const capture = await captureScreen();
     const cursor = capture.cursor
@@ -214,16 +255,19 @@ const tools: ToolDefinition[] = [
       const actionLabel = `${double ? "Double-click" : "Click"} at (${Math.round(x)}, ${Math.round(y)})`;
       return reason ? `${actionLabel} — ${reason}` : actionLabel;
     },
-    run: async (args) => {
+    run: async (args, opts) => {
       const parsed = clickSchema.parse(args);
       useAssistantStore.getState().pointAt({ x: parsed.x, y: parsed.y });
-      return act({
-        type: "click",
-        x: parsed.x,
-        y: parsed.y,
-        button: parsed.button,
-        double: parsed.double,
-      });
+      return act(
+        {
+          type: "click",
+          x: parsed.x,
+          y: parsed.y,
+          button: parsed.button,
+          double: parsed.double,
+        },
+        opts,
+      );
     },
   },
   {
@@ -250,16 +294,19 @@ const tools: ToolDefinition[] = [
       const label = `Drag (${Math.round(from_x)}, ${Math.round(from_y)}) → (${Math.round(to_x)}, ${Math.round(to_y)})`;
       return reason ? `${label} — ${reason}` : label;
     },
-    run: async (args) => {
+    run: async (args, opts) => {
       const parsed = dragSchema.parse(args);
       useAssistantStore.getState().pointAt({ x: parsed.from_x, y: parsed.from_y });
-      const outcome = await act({
-        type: "drag",
-        from_x: parsed.from_x,
-        from_y: parsed.from_y,
-        to_x: parsed.to_x,
-        to_y: parsed.to_y,
-      });
+      const outcome = await act(
+        {
+          type: "drag",
+          from_x: parsed.from_x,
+          from_y: parsed.from_y,
+          to_x: parsed.to_x,
+          to_y: parsed.to_y,
+        },
+        opts,
+      );
       useAssistantStore.getState().pointAt({ x: parsed.to_x, y: parsed.to_y });
       return outcome;
     },
@@ -285,13 +332,16 @@ const tools: ToolDefinition[] = [
       const { text, press_return } = typeTextSchema.parse(args);
       return `Type "${text.slice(0, 80)}"${press_return ? " + Return" : ""}`;
     },
-    run: (args) => {
+    run: (args, opts) => {
       const parsed = typeTextSchema.parse(args);
-      return act({
-        type: "type_text",
-        text: parsed.text,
-        press_return: parsed.press_return,
-      });
+      return act(
+        {
+          type: "type_text",
+          text: parsed.text,
+          press_return: parsed.press_return,
+        },
+        opts,
+      );
     },
   },
   {
@@ -315,9 +365,9 @@ const tools: ToolDefinition[] = [
       const { keys, reason } = pressKeysSchema.parse(args);
       return reason ? `Press ${keys} (${reason})` : `Press ${keys}`;
     },
-    run: (args) => {
+    run: (args, opts) => {
       const parsed = pressKeysSchema.parse(args);
-      return act({ type: "press", keys: parsed.keys });
+      return act({ type: "press", keys: parsed.keys }, opts);
     },
   },
   {
@@ -338,19 +388,22 @@ const tools: ToolDefinition[] = [
       const { amount, direction } = scrollSchema.parse(args);
       return `Scroll ${direction ?? (amount < 0 ? "up" : "down")} (${Math.abs(Math.trunc(amount))})`;
     },
-    run: async (args) => {
+    run: async (args, opts) => {
       const parsed = scrollSchema.parse(args);
       if (parsed.x !== undefined && parsed.y !== undefined) {
         useAssistantStore.getState().pointAt({ x: parsed.x, y: parsed.y });
       }
       const direction = parsed.direction ?? (parsed.amount < 0 ? "up" : "down");
-      return act({
-        type: "scroll",
-        amount: Math.max(1, Math.abs(Math.trunc(parsed.amount))),
-        direction,
-        x: parsed.x,
-        y: parsed.y,
-      });
+      return act(
+        {
+          type: "scroll",
+          amount: Math.max(1, Math.abs(Math.trunc(parsed.amount))),
+          direction,
+          x: parsed.x,
+          y: parsed.y,
+        },
+        opts,
+      );
     },
   },
   {
@@ -363,10 +416,10 @@ const tools: ToolDefinition[] = [
     },
     controlsComputer: true,
     describe: (args) => `Open ${z.object({ url: z.string() }).parse(args).url}`,
-    run: (args) => {
+    run: (args, opts) => {
       const rawUrl = z.object({ url: z.string().min(1) }).parse(args).url;
       const normalized = z.url().parse(normalizeUrlInput(rawUrl));
-      return act({ type: "open_url", url: normalized });
+      return act({ type: "open_url", url: normalized }, opts);
     },
   },
   {
@@ -379,12 +432,60 @@ const tools: ToolDefinition[] = [
     },
     controlsComputer: true,
     describe: (args) => `Open app ${z.object({ name: z.string() }).parse(args).name}`,
-    run: (args) =>
-      act({ type: "open_app", ...z.object({ name: z.string().min(1).max(64) }).parse(args) }),
+    run: (args, opts) =>
+      act(
+        { type: "open_app", ...z.object({ name: z.string().min(1).max(64) }).parse(args) },
+        opts,
+      ),
+  },
+  {
+    name: "wait",
+    description:
+      "Wait briefly (100-5000 ms) for an app, page, or animation to finish loading, then return a fresh screenshot.",
+    parameters: {
+      type: "object",
+      properties: {
+        ms: { type: "number", description: "Milliseconds to wait (100 to 5000)" },
+      },
+    },
+    controlsComputer: false,
+    describe: (args) => `Wait ${Math.round(waitSchema.parse(args).ms)}ms`,
+    run: async (args, opts) => {
+      const { ms } = waitSchema.parse(args);
+      await delay(ms, opts.signal);
+      if (opts.signal?.aborted) {
+        return { result: "stopped" };
+      }
+      if (opts.captureAfter === false) {
+        return { result: `waited ${Math.round(ms)}ms` };
+      }
+      const capture = await captureScreen();
+      const cursor = capture.cursor
+        ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
+        : "mouse position unknown";
+      return {
+        result: `waited ${Math.round(ms)}ms; screenshot attached (${cursor})`,
+        images: [capture.imageBase64],
+      };
+    },
   },
 ];
 
 const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
+
+export function isComputerControlTool(name: string): boolean {
+  return toolsByName.get(name)?.controlsComputer ?? false;
+}
+
+export function describeToolCall(name: string, args: Record<string, unknown>): string {
+  const tool = toolsByName.get(name);
+  if (!tool) return name;
+  try {
+    return tool.describe(args);
+  } catch {
+    return name;
+  }
+}
 
 export const toolSchemas = tools.map((tool) => ({
   type: "function" as const,
@@ -411,9 +512,10 @@ function requestApproval(description: string): Promise<boolean> {
 export async function runTool(
   name: string,
   args: Record<string, unknown>,
+  opts: RunToolOptions = {},
 ): Promise<ToolOutcome> {
   const tool = toolsByName.get(name);
-  if (!tool) return { result: `unknown tool: ${name}` };
+  if (!tool) return { result: `unknown tool: ${name}`, failed: true };
 
   try {
     useAssistantStore.getState().setActivity("acting");
@@ -423,17 +525,19 @@ export async function runTool(
         const approved = await requestApproval(description);
         if (!approved) {
           useAssistantStore.getState().setActivity("thinking");
-          return { result: "the user denied this action" };
+          return { result: "the user denied this action", failed: true };
         }
       }
-      await setInteractive(false);
+      if (opts.ensureNonInteractive !== false) {
+        await setInteractive(false);
+      }
     }
 
     // `tool.run` is awaited into a named result rather than returned directly, so the
     // resting state lands *after* the tool finishes. Setting it before the call would
     // overwrite "acting" before the tool had executed, and the pet would never show
     // `working` at all — spec §10.2 row 1.
-    const outcome = await tool.run(args);
+    const outcome = await tool.run(args, opts);
     useAssistantStore.getState().setActivity("thinking");
     return outcome;
   } catch (error) {
@@ -445,6 +549,6 @@ export async function runTool(
     // not stuck.
     useAssistantStore.getState().setActivity("error");
     const message = error instanceof Error ? error.message : String(error);
-    return { result: `error: ${message}` };
+    return { result: `error: ${message}`, failed: true };
   }
 }
