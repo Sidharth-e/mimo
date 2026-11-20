@@ -10,7 +10,15 @@ import {
 } from "./schemas";
 
 export type OverlayAction =
-  | { type: "click"; x: number; y: number; button?: "left" | "right"; double?: boolean }
+  | { type: "move_mouse"; x: number; y: number }
+  | {
+      type: "click";
+      x: number;
+      y: number;
+      button?: "left" | "right" | "middle";
+      double?: boolean;
+      clicks?: number;
+    }
   | { type: "drag"; from_x: number; from_y: number; to_x: number; to_y: number }
   | { type: "type_text"; text: string; press_return?: boolean }
   | { type: "press"; keys: string }

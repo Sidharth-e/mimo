@@ -20,6 +20,7 @@ const QUIT: (Modifiers, Code) = (Modifiers::CONTROL.union(Modifiers::SHIFT), Cod
 const CTRL_ALT: Modifiers = Modifiers::CONTROL.union(Modifiers::ALT);
 
 const TOGGLE_ASSISTANT: (Modifiers, Code) = (Modifiers::ALT, Code::Space);
+const TOGGLE_ASSISTANT_ALT: (Modifiers, Code) = (CTRL_ALT, Code::Space);
 const POINT_HERE: (Modifiers, Code) = (CTRL_ALT, Code::KeyP);
 const FOLLOW_MOUSE: (Modifiers, Code) = (CTRL_ALT, Code::KeyF);
 const GO_HOME: (Modifiers, Code) = (CTRL_ALT, Code::KeyD);
@@ -46,6 +47,14 @@ fn shortcut(binding: (Modifiers, Code)) -> Shortcut {
     Shortcut::new(Some(binding.0), binding.1)
 }
 
+fn emit_to_assistant(app: &tauri::AppHandle, event_name: &'static str) {
+    if let Some(window) = app.get_webview_window(ASSISTANT_LABEL) {
+        let _ = window.emit(event_name, ());
+    } else {
+        let _ = app.emit(event_name, ());
+    }
+}
+
 fn bind_emit(
     app: &tauri::App,
     binding: (Modifiers, Code),
@@ -54,9 +63,15 @@ fn bind_emit(
     app.global_shortcut()
         .on_shortcut(shortcut(binding), move |app, _, event| {
             if event.state == ShortcutState::Pressed {
-                let _ = app.emit(event_name, ());
+                emit_to_assistant(app, event_name);
             }
         })
+}
+
+fn try_bind_emit(app: &tauri::App, binding: (Modifiers, Code), event_name: &'static str, label: &str) {
+    if let Err(error) = bind_emit(app, binding, event_name) {
+        eprintln!("mimo: failed to register shortcut {label}: {error}");
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -119,11 +134,17 @@ pub fn run() {
                     }
                 })?;
 
-            bind_emit(app, TOGGLE_ASSISTANT, TOGGLE_ASSISTANT_EVENT)?;
-            bind_emit(app, FOLLOW_MOUSE, FOLLOW_MOUSE_EVENT)?;
-            bind_emit(app, GO_HOME, GO_HOME_EVENT)?;
-            bind_emit(app, TALK_TEST, TALK_TEST_EVENT)?;
-            bind_emit(app, TOGGLE_CURSOR, TOGGLE_CURSOR_EVENT)?;
+            try_bind_emit(app, TOGGLE_ASSISTANT, TOGGLE_ASSISTANT_EVENT, "Option+Space");
+            try_bind_emit(
+                app,
+                TOGGLE_ASSISTANT_ALT,
+                TOGGLE_ASSISTANT_EVENT,
+                "Ctrl+Option+Space",
+            );
+            try_bind_emit(app, FOLLOW_MOUSE, FOLLOW_MOUSE_EVENT, "Ctrl+Option+F");
+            try_bind_emit(app, GO_HOME, GO_HOME_EVENT, "Ctrl+Option+D");
+            try_bind_emit(app, TALK_TEST, TALK_TEST_EVENT, "Ctrl+Option+T");
+            try_bind_emit(app, TOGGLE_CURSOR, TOGGLE_CURSOR_EVENT, "Ctrl+Option+H");
 
             app.global_shortcut()
                 .on_shortcut(shortcut(POINT_HERE), move |app, _, event| {

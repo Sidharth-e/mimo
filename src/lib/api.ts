@@ -14,12 +14,33 @@ export class MissingApiKeyError extends Error {
 export class OllamaApiError extends Error {
   readonly status?: number;
   readonly retryable: boolean;
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, opts?: { status?: number; retryable?: boolean }) {
+  constructor(
+    message: string,
+    opts?: { status?: number; retryable?: boolean; retryAfterMs?: number },
+  ) {
     super(message);
     this.status = opts?.status;
     this.retryable = opts?.retryable ?? false;
+    this.retryAfterMs = opts?.retryAfterMs;
   }
+}
+
+function parseRetryAfterMs(header: unknown): number | undefined {
+  if (typeof header !== "string") return undefined;
+  const seconds = Number(header.trim());
+  if (Number.isFinite(seconds) && seconds > 0) {
+    return Math.min(60_000, Math.round(seconds * 1000));
+  }
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) {
+    const delta = dateMs - Date.now();
+    if (delta > 0) {
+      return Math.min(60_000, delta);
+    }
+  }
+  return undefined;
 }
 
 let cachedKey: Promise<string | null> | null = null;
@@ -60,10 +81,12 @@ ollamaClient.interceptors.response.use(
         return Promise.reject(new OllamaApiError("Ollama rejected the API key.", { status }));
       }
       if (status === 429) {
+        const retryAfterMs = parseRetryAfterMs(error.response?.headers?.["retry-after"]);
         return Promise.reject(
           new OllamaApiError("Ollama rate limit reached. Try again shortly.", {
             status,
             retryable: true,
+            retryAfterMs,
           }),
         );
       }

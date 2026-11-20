@@ -17,7 +17,17 @@ export function AssistantBar() {
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    if (open) inputRef.current?.focus();
+    if (!open) return;
+    const focusInput = () => {
+      inputRef.current?.focus();
+    };
+    focusInput();
+    const timer = window.setTimeout(focusInput, 60);
+    window.addEventListener("focus", focusInput);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("focus", focusInput);
+    };
   }, [open]);
 
   if (!open) return null;

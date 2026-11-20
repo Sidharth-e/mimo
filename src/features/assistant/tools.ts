@@ -1,13 +1,17 @@
 import { z } from "zod";
 import { captureScreen, performAction, setInteractive, type OverlayAction } from "../../lib/tauri";
-import { useAssistantStore } from "./store";
+import { useAssistantStore, type ApprovalDecision, type PendingStep } from "./store";
 
 const gridCoord = z.coerce.number().min(0).max(1000);
 
 const pointSchema = z.object({ x: gridCoord, y: gridCoord });
+const moveMouseSchema = pointSchema.extend({
+  reason: z.string().optional(),
+});
 const clickSchema = pointSchema.extend({
-  button: z.enum(["left", "right"]).optional(),
+  button: z.enum(["left", "right", "middle"]).optional(),
   double: z.boolean().optional(),
+  clicks: z.coerce.number().int().min(1).max(3).optional(),
   reason: z.string().optional(),
   important: z.boolean().optional(),
 });
@@ -37,7 +41,7 @@ const scrollSchema = z.object({
   y: gridCoord.optional(),
 });
 const waitSchema = z.object({
-  ms: z.coerce.number().min(100).max(5000).default(500),
+  ms: z.coerce.number().min(100).max(30_000).default(1000),
 });
 
 const ACTION_SETTLE_MS = 140;
@@ -133,6 +137,7 @@ export type ToolOutcome = { result: string; images?: string[]; failed?: boolean 
 export type RunToolOptions = {
   captureAfter?: boolean;
   ensureNonInteractive?: boolean;
+  skipApproval?: boolean;
   signal?: AbortSignal;
 };
 
@@ -229,14 +234,46 @@ const tools: ToolDefinition[] = [
     },
   },
   {
-    name: "click",
-    description: "Move the real mouse cursor to a grid position and click.",
+    name: "move_mouse",
+    description:
+      "Smoothly move the real mouse cursor to a grid position without clicking (useful for hover menus and tooltips).",
     parameters: {
       type: "object",
       properties: {
         ...pointParams.properties,
-        button: { type: "string", enum: ["left", "right"] },
+        reason: {
+          type: "string",
+          description: "Short label of what is being hovered (e.g. 'File menu', 'Chart tooltip')",
+        },
+      },
+      required: ["x", "y"],
+    },
+    controlsComputer: true,
+    describe: (args) => {
+      const { x, y, reason } = moveMouseSchema.parse(args);
+      const label = `Move mouse to (${Math.round(x)}, ${Math.round(y)})`;
+      return reason ? `${label} — ${reason}` : label;
+    },
+    run: async (args, opts) => {
+      const parsed = moveMouseSchema.parse(args);
+      useAssistantStore.getState().pointAt({ x: parsed.x, y: parsed.y });
+      return act({ type: "move_mouse", x: parsed.x, y: parsed.y }, opts);
+    },
+  },
+  {
+    name: "click",
+    description:
+      "Smoothly move the real mouse cursor to a grid position and click (supports left/right/middle and single/double/triple click).",
+    parameters: {
+      type: "object",
+      properties: {
+        ...pointParams.properties,
+        button: { type: "string", enum: ["left", "right", "middle"] },
         double: { type: "boolean" },
+        clicks: {
+          type: "number",
+          description: "Click count: 1 (single), 2 (double), or 3 (triple-click to select line)",
+        },
         reason: {
           type: "string",
           description: "Short label of what is being clicked (e.g. 'Delete button', 'Search input')",
@@ -251,8 +288,19 @@ const tools: ToolDefinition[] = [
     },
     controlsComputer: true,
     describe: (args) => {
-      const { x, y, double, reason } = clickSchema.parse(args);
-      const actionLabel = `${double ? "Double-click" : "Click"} at (${Math.round(x)}, ${Math.round(y)})`;
+      const { x, y, double, clicks, button, reason } = clickSchema.parse(args);
+      const count = clicks ?? (double ? 2 : 1);
+      const prefix =
+        count === 3
+          ? "Triple-click"
+          : count === 2
+            ? "Double-click"
+            : button === "right"
+              ? "Right-click"
+              : button === "middle"
+                ? "Middle-click"
+                : "Click";
+      const actionLabel = `${prefix} at (${Math.round(x)}, ${Math.round(y)})`;
       return reason ? `${actionLabel} — ${reason}` : actionLabel;
     },
     run: async (args, opts) => {
@@ -265,6 +313,7 @@ const tools: ToolDefinition[] = [
           y: parsed.y,
           button: parsed.button,
           double: parsed.double,
+          clicks: parsed.clicks,
         },
         opts,
       );
@@ -441,11 +490,11 @@ const tools: ToolDefinition[] = [
   {
     name: "wait",
     description:
-      "Wait briefly (100-5000 ms) for an app, page, or animation to finish loading, then return a fresh screenshot.",
+      "Wait (100-30000 ms) for an app, page, download, or build to finish loading, then return a fresh screenshot.",
     parameters: {
       type: "object",
       properties: {
-        ms: { type: "number", description: "Milliseconds to wait (100 to 5000)" },
+        ms: { type: "number", description: "Milliseconds to wait (100 to 30000)" },
       },
     },
     controlsComputer: false,
@@ -487,6 +536,31 @@ export function describeToolCall(name: string, args: Record<string, unknown>): s
   }
 }
 
+export function isCallImportant(name: string, args: Record<string, unknown>): boolean {
+  const tool = toolsByName.get(name);
+  if (!tool || !tool.controlsComputer) return false;
+  const description = describeToolCall(name, args);
+  return isImportantAction(tool.name, args, description);
+}
+
+export function requestBatchApproval(
+  steps: PendingStep[],
+  title?: string,
+): Promise<ApprovalDecision> {
+  return new Promise((resolve) => {
+    const { setPending } = useAssistantStore.getState();
+    setPending({
+      title,
+      description: steps[0]?.description ?? "Run computer control actions",
+      steps,
+      resolve: (decision) => {
+        setPending(null);
+        resolve(decision);
+      },
+    });
+  });
+}
+
 export const toolSchemas = tools.map((tool) => ({
   type: "function" as const,
   function: {
@@ -496,17 +570,8 @@ export const toolSchemas = tools.map((tool) => ({
   },
 }));
 
-function requestApproval(description: string): Promise<boolean> {
-  return new Promise((resolve) => {
-    const { setPending } = useAssistantStore.getState();
-    setPending({
-      description,
-      resolve: (approved) => {
-        setPending(null);
-        resolve(approved);
-      },
-    });
-  });
+function requestApproval(description: string): Promise<ApprovalDecision> {
+  return requestBatchApproval([{ description, important: true }]);
 }
 
 export async function runTool(
@@ -521,9 +586,9 @@ export async function runTool(
     useAssistantStore.getState().setActivity("acting");
     if (tool.controlsComputer) {
       const description = tool.describe(args);
-      if (isImportantAction(tool.name, args, description)) {
-        const approved = await requestApproval(description);
-        if (!approved) {
+      if (!opts.skipApproval && isImportantAction(tool.name, args, description)) {
+        const decision = await requestApproval(description);
+        if (decision === "deny") {
           useAssistantStore.getState().setActivity("thinking");
           return { result: "the user denied this action", failed: true };
         }

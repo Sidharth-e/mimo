@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { compactMessages, MAX_TOOL_ROUNDS } from "./agent";
-import type { ChatMessage } from "./store";
+import {
+  buildProgressRecap,
+  buildRecoveryCheckpoint,
+  compactMessages,
+  formatElapsed,
+  MAX_RECOVERY_CYCLES,
+  MAX_RUN_DURATION_MS,
+  MAX_TOOL_ROUNDS,
+} from "./agent";
+import { useAssistantStore, type ChatMessage } from "./store";
+import { describeToolCall, isCallImportant, requestBatchApproval } from "./tools";
 
 describe("compactMessages", () => {
   it("keeps only the most recent screenshot image", () => {
@@ -61,7 +70,88 @@ describe("compactMessages", () => {
     expect(withImages[0].images).toEqual(["img-19"]);
   });
 
-  it("supports long-running multi-step ceiling", () => {
-    expect(MAX_TOOL_ROUNDS).toBeGreaterThanOrEqual(100);
+  it("supports 20+ minute long-running multi-step ceiling and recovery", () => {
+    expect(MAX_RUN_DURATION_MS).toBeGreaterThanOrEqual(20 * 60_000);
+    expect(MAX_TOOL_ROUNDS).toBeGreaterThanOrEqual(1000);
+    expect(MAX_RECOVERY_CYCLES).toBeGreaterThanOrEqual(5);
+  });
+
+  it("embeds progress recap when compacting long histories", () => {
+    const messages: ChatMessage[] = [
+      { role: "system", content: "sys" },
+      { role: "user", content: "long goal" },
+    ];
+    for (let i = 0; i < 15; i += 1) {
+      messages.push({ role: "assistant", content: `step ${i}` });
+      messages.push({ role: "user", content: `obs ${i}` });
+    }
+    const recap = buildProgressRecap(
+      {
+        totalSteps: 42,
+        recentActions: ["Open app Chrome", "Click at (200, 100)"],
+        recentErrors: ["timeout"],
+        recoveryCycles: 1,
+      },
+      125_000,
+    );
+    const compacted = compactMessages(messages, {
+      maxMessages: 10,
+      anchorUserIndex: 1,
+      progressRecap: recap,
+    });
+    expect(compacted[2].content).toContain("42 steps completed in 2m 05s");
+    expect(compacted[2].content).toContain("Open app Chrome -> Click at (200, 100)");
+    expect(compacted[2].content).toContain("timeout");
+  });
+
+  it("builds a clean recovery checkpoint preserving goal and fresh screenshot", () => {
+    const checkpoint = buildRecoveryCheckpoint({
+      systemMessage: { role: "system", content: "sys" },
+      goalPrompt: "finish report",
+      recap: "[Progress recap]",
+      reason: "repeated identical step",
+      capture: { imageBase64: "fresh-jpeg", cursor: { x: 400, y: 300 } },
+    });
+    expect(checkpoint).toHaveLength(3);
+    expect(checkpoint[0]).toEqual({ role: "system", content: "sys" });
+    expect(checkpoint[1]).toEqual({ role: "user", content: "finish report" });
+    expect(checkpoint[2].images).toEqual(["fresh-jpeg"]);
+    expect(checkpoint[2].content).toContain("repeated identical step");
+    expect(checkpoint[2].content).toContain("x=400, y=300");
+    expect(formatElapsed(0)).toBe("0s");
+    expect(formatElapsed(65_000)).toBe("1m 05s");
+  });
+});
+
+describe("mouse and multi-step alert helpers", () => {
+  it("describes move_mouse and multi-click actions cleanly", () => {
+    expect(describeToolCall("move_mouse", { x: 120, y: 340, reason: "Menu" })).toBe(
+      "Move mouse to (120, 340) — Menu",
+    );
+    expect(describeToolCall("click", { x: 50, y: 60, clicks: 3 })).toBe("Triple-click at (50, 60)");
+    expect(describeToolCall("click", { x: 50, y: 60, button: "right" })).toBe(
+      "Right-click at (50, 60)",
+    );
+    expect(describeToolCall("click", { x: 50, y: 60, button: "middle" })).toBe(
+      "Middle-click at (50, 60)",
+    );
+  });
+
+  it("flags important steps and resolves multi-step batch approval", async () => {
+    expect(isCallImportant("click", { x: 10, y: 10, reason: "Delete item" })).toBe(true);
+    expect(isCallImportant("move_mouse", { x: 10, y: 10, reason: "Hover menu" })).toBe(false);
+
+    const steps = [
+      { description: "Click at (100, 100) — Focus", important: false },
+      { description: "Click at (200, 200) — Delete", important: true },
+    ];
+    const pendingPromise = requestBatchApproval(steps, "Step 2: mimo wants to run 2 steps");
+    const pending = useAssistantStore.getState().pending;
+    expect(pending?.steps).toEqual(steps);
+    expect(pending?.title).toBe("Step 2: mimo wants to run 2 steps");
+    pending?.resolve("allow-all");
+
+    await expect(pendingPromise).resolves.toBe("allow-all");
+    expect(useAssistantStore.getState().pending).toBeNull();
   });
 });

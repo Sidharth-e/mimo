@@ -17,6 +17,10 @@ static STOPPED_UNTIL: Mutex<Option<Instant>> = Mutex::new(None);
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
+    MoveMouse {
+        x: f64,
+        y: f64,
+    },
     Click {
         x: f64,
         y: f64,
@@ -24,6 +28,8 @@ pub enum Action {
         button: ClickButton,
         #[serde(default)]
         double: bool,
+        #[serde(default)]
+        clicks: Option<u8>,
     },
     Drag {
         from_x: f64,
@@ -60,6 +66,7 @@ pub enum ClickButton {
     #[default]
     Left,
     Right,
+    Middle,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -77,6 +84,7 @@ impl From<ClickButton> for Button {
         match value {
             ClickButton::Left => Button::Left,
             ClickButton::Right => Button::Right,
+            ClickButton::Middle => Button::Middle,
         }
     }
 }
@@ -120,12 +128,68 @@ fn new_enigo_silent() -> Result<Enigo, String> {
     .map_err(|error| error.to_string())
 }
 
+fn scale_axis(value: f64, extent: i32) -> i32 {
+    if extent <= 1 {
+        return 0;
+    }
+    let max_coord = extent - 1;
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, GRID)
+    } else {
+        0.0
+    };
+    ((clamped / GRID) * f64::from(max_coord)).round() as i32
+}
+
 fn grid_to_screen(enigo: &Enigo, x: f64, y: f64) -> Result<(i32, i32), String> {
     let (width, height) = enigo.main_display().map_err(|error| error.to_string())?;
-    let scale = |value: f64, extent: i32| {
-        ((value.clamp(0.0, GRID) / GRID) * f64::from(extent)).round() as i32
-    };
-    Ok((scale(x, width), scale(y, height)))
+    Ok((scale_axis(x, width), scale_axis(y, height)))
+}
+
+fn ease_out_point(start: (i32, i32), end: (i32, i32), progress: f64) -> (i32, i32) {
+    let p = progress.clamp(0.0, 1.0);
+    let eased = 1.0 - (1.0 - p).powi(3);
+    let x = f64::from(start.0) + f64::from(end.0 - start.0) * eased;
+    let y = f64::from(start.1) + f64::from(end.1 - start.1) * eased;
+    (x.round() as i32, y.round() as i32)
+}
+
+fn resolve_click_count(double: bool, clicks: Option<u8>) -> u8 {
+    match clicks {
+        Some(count) => count.clamp(1, 3),
+        None => {
+            if double {
+                2
+            } else {
+                1
+            }
+        }
+    }
+}
+
+fn smooth_move_mouse(enigo: &mut Enigo, target_x: i32, target_y: i32) -> Result<(), String> {
+    if let Ok((start_x, start_y)) = enigo.location() {
+        let dist = f64::from(target_x - start_x).hypot(f64::from(target_y - start_y));
+        if dist > 8.0 {
+            let steps = (dist / 90.0).ceil().clamp(4.0, 10.0) as i32;
+            for step in 1..steps {
+                ensure_not_stopped()?;
+                let (ix, iy) = ease_out_point(
+                    (start_x, start_y),
+                    (target_x, target_y),
+                    f64::from(step) / f64::from(steps),
+                );
+                enigo
+                    .move_mouse(ix, iy, Coordinate::Abs)
+                    .map_err(|error| error.to_string())?;
+                std::thread::sleep(Duration::from_millis(4));
+            }
+        }
+    }
+    ensure_not_stopped()?;
+    enigo
+        .move_mouse(target_x, target_y, Coordinate::Abs)
+        .map_err(|error| error.to_string())
 }
 
 pub fn cursor_grid_position() -> Option<(f64, f64)> {
@@ -421,21 +485,28 @@ pub fn perform(action: Action) -> Result<(), String> {
     match action {
         Action::OpenUrl { url } => open_url(&url),
         Action::OpenApp { name } => open_app(&name),
+        Action::MoveMouse { x, y } => {
+            let mut enigo = new_enigo()?;
+            let (sx, sy) = grid_to_screen(&enigo, x, y)?;
+            smooth_move_mouse(&mut enigo, sx, sy)?;
+            std::thread::sleep(Duration::from_millis(15));
+            Ok(())
+        }
         Action::Click {
             x,
             y,
             button,
             double,
+            clicks,
         } => {
             let mut enigo = new_enigo()?;
             let (sx, sy) = grid_to_screen(&enigo, x, y)?;
-            enigo
-                .move_mouse(sx, sy, Coordinate::Abs)
-                .map_err(|error| error.to_string())?;
-            std::thread::sleep(Duration::from_millis(15));
-            let clicks = if double { 2 } else { 1 };
+            smooth_move_mouse(&mut enigo, sx, sy)?;
+            std::thread::sleep(Duration::from_millis(12));
+            let count = resolve_click_count(double, clicks);
             let btn: Button = button.into();
-            for index in 0..clicks {
+            for index in 0..count {
+                ensure_not_stopped()?;
                 enigo
                     .button(btn, Direction::Press)
                     .map_err(|error| error.to_string())?;
@@ -443,8 +514,8 @@ pub fn perform(action: Action) -> Result<(), String> {
                 enigo
                     .button(btn, Direction::Release)
                     .map_err(|error| error.to_string())?;
-                if index + 1 < clicks {
-                    std::thread::sleep(Duration::from_millis(35));
+                if index + 1 < count {
+                    std::thread::sleep(Duration::from_millis(40));
                 }
             }
             std::thread::sleep(Duration::from_millis(15));
@@ -460,15 +531,14 @@ pub fn perform(action: Action) -> Result<(), String> {
             let saved = enigo.location().ok();
             let (sx, sy) = grid_to_screen(&enigo, from_x, from_y)?;
             let (ex, ey) = grid_to_screen(&enigo, to_x, to_y)?;
-            enigo
-                .move_mouse(sx, sy, Coordinate::Abs)
-                .map_err(|error| error.to_string())?;
+            smooth_move_mouse(&mut enigo, sx, sy)?;
             std::thread::sleep(Duration::from_millis(15));
             enigo
                 .button(Button::Left, Direction::Press)
                 .map_err(|error| error.to_string())?;
             std::thread::sleep(Duration::from_millis(15));
-            let steps = 8;
+            let dist = f64::from(ex - sx).hypot(f64::from(ey - sy));
+            let steps = (dist / 60.0).ceil().clamp(8.0, 18.0) as i32;
             for step in 1..=steps {
                 if is_stopped() {
                     let _ = enigo.button(Button::Left, Direction::Release);
@@ -477,10 +547,9 @@ pub fn perform(action: Action) -> Result<(), String> {
                     }
                     return Err("computer control was stopped by the user".into());
                 }
-                let ix = sx + (ex - sx) * step / steps;
-                let iy = sy + (ey - sy) * step / steps;
+                let (ix, iy) = ease_out_point((sx, sy), (ex, ey), f64::from(step) / f64::from(steps));
                 let _ = enigo.move_mouse(ix, iy, Coordinate::Abs);
-                std::thread::sleep(Duration::from_millis(8));
+                std::thread::sleep(Duration::from_millis(6));
             }
             std::thread::sleep(Duration::from_millis(15));
             let release_res = enigo
@@ -518,10 +587,8 @@ pub fn perform(action: Action) -> Result<(), String> {
             let mut enigo = new_enigo()?;
             if let (Some(gx), Some(gy)) = (x, y) {
                 let (sx, sy) = grid_to_screen(&enigo, gx, gy)?;
-                enigo
-                    .move_mouse(sx, sy, Coordinate::Abs)
-                    .map_err(|error| error.to_string())?;
-                std::thread::sleep(Duration::from_millis(15));
+                smooth_move_mouse(&mut enigo, sx, sy)?;
+                std::thread::sleep(Duration::from_millis(12));
             }
             let magnitude = amount.abs().clamp(1, MAX_SCROLL);
             let (length, axis) = match direction {
@@ -576,5 +643,31 @@ mod tests {
         assert!(is_stopped());
         clear_stop();
         assert!(!is_stopped());
+    }
+
+    #[test]
+    fn scale_axis_stays_inside_display_bounds() {
+        assert_eq!(scale_axis(0.0, 1920), 0);
+        assert_eq!(scale_axis(1000.0, 1920), 1919);
+        assert_eq!(scale_axis(1500.0, 1920), 1919);
+        assert_eq!(scale_axis(-50.0, 1920), 0);
+        assert_eq!(scale_axis(f64::NAN, 1920), 0);
+    }
+
+    #[test]
+    fn ease_out_point_reaches_endpoints() {
+        assert_eq!(ease_out_point((10, 20), (110, 220), 0.0), (10, 20));
+        assert_eq!(ease_out_point((10, 20), (110, 220), 1.0), (110, 220));
+        let mid = ease_out_point((0, 0), (100, 0), 0.5);
+        assert!(mid.0 > 50 && mid.0 < 100);
+    }
+
+    #[test]
+    fn resolves_click_counts() {
+        assert_eq!(resolve_click_count(false, None), 1);
+        assert_eq!(resolve_click_count(true, None), 2);
+        assert_eq!(resolve_click_count(false, Some(3)), 3);
+        assert_eq!(resolve_click_count(false, Some(9)), 3);
+        assert_eq!(resolve_click_count(false, Some(0)), 1);
     }
 }

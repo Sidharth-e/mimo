@@ -97,8 +97,10 @@ pub fn resume_actions() {
 fn focus(window: &WebviewWindow) {
     use tauri_nspanel::ManagerExt;
     if let Ok(panel) = window.app_handle().get_webview_panel(window.label()) {
+        panel.order_front_regardless();
         panel.show_and_make_key();
     }
+    let _ = window.set_focus();
 }
 
 #[cfg(target_os = "macos")]

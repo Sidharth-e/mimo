@@ -14,9 +14,18 @@ export type ChatMessage = {
   tool_name?: string;
 };
 
-export type PendingConfirmation = {
+export type ApprovalDecision = "allow" | "allow-all" | "deny";
+
+export type PendingStep = {
   description: string;
-  resolve: (approved: boolean) => void;
+  important: boolean;
+};
+
+export type PendingConfirmation = {
+  title?: string;
+  description: string;
+  steps?: PendingStep[];
+  resolve: (decision: ApprovalDecision) => void;
 };
 
 type AssistantState = {
@@ -140,7 +149,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   stopComputerControl: () =>
     set((state) => {
       if (state.pending) {
-        state.pending.resolve(false);
+        state.pending.resolve("deny");
       }
       return {
         pending: null,
