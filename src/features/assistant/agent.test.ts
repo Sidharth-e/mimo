@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildProgressRecap,
   buildRecoveryCheckpoint,
+  callSignature,
   compactMessages,
   formatElapsed,
   MAX_RECOVERY_CYCLES,
@@ -153,5 +154,19 @@ describe("mouse and multi-step alert helpers", () => {
 
     await expect(pendingPromise).resolves.toBe("allow-all");
     expect(useAssistantStore.getState().pending).toBeNull();
+  });
+
+  it("buckets nearby click coordinates and ignores reason in callSignature", () => {
+    const a = callSignature([
+      { function: { name: "click", arguments: { x: 499, y: 819, reason: "Submit Q1" } } },
+    ]);
+    const b = callSignature([
+      { function: { name: "click", arguments: { x: 504, y: 822, reason: "Click submit button" } } },
+    ]);
+    const c = callSignature([
+      { function: { name: "click", arguments: { x: 500, y: 860, reason: "Submit center" } } },
+    ]);
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
   });
 });

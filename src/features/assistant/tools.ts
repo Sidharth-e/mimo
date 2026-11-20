@@ -186,7 +186,7 @@ async function act(action: OverlayAction, opts: RunToolOptions): Promise<ToolOut
       ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
       : "mouse position unknown";
     return {
-      result: `action executed; post-action screenshot attached (${cursor}). Verify from this screenshot that the expected change occurred on screen before finishing, or retry if nothing changed.`,
+      result: `ok (${cursor})`,
       images: [capture.imageBase64],
     };
   } catch {

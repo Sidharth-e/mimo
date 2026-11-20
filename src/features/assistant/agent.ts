@@ -16,12 +16,12 @@ import {
 export const MAX_TOOL_ROUNDS = 1200;
 export const MAX_RUN_DURATION_MS = 30 * 60_000;
 const MAX_RETAINED_IMAGES = 1;
-const MAX_CONTEXT_MESSAGES = 48;
+const MAX_CONTEXT_MESSAGES = 18;
 const MAX_CHAT_RETRIES = 8;
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15_000, 20_000, 30_000, 30_000];
-const TIER1_RECOVERY_THRESHOLD = 3;
-const TIER2_RECOVERY_THRESHOLD = 5;
-const TIER3_CHECKPOINT_THRESHOLD = 8;
+const TIER1_RECOVERY_THRESHOLD = 2;
+const TIER2_RECOVERY_THRESHOLD = 3;
+const TIER3_CHECKPOINT_THRESHOLD = 5;
 export const MAX_RECOVERY_CYCLES = 6;
 const MAX_JOURNAL_ENTRIES = 16;
 
@@ -276,11 +276,31 @@ async function chat(
   throw new Error("Ollama request failed after retries.");
 }
 
-function callSignature(
+const COORD_KEYS = new Set(["x", "y", "from_x", "from_y", "to_x", "to_y"]);
+
+function coarseCoord(value: unknown): unknown {
+  const num = typeof value === "number" ? value : Number(value);
+  if (!Number.isFinite(num)) {
+    return value;
+  }
+  return Math.round(num / 25) * 25;
+}
+
+export function callSignature(
   calls: { function: { name: string; arguments: Record<string, unknown> } }[],
 ): string {
   return JSON.stringify(
-    calls.map((call) => ({ name: call.function.name, arguments: call.function.arguments })),
+    calls.map((call) => {
+      const args = call.function.arguments ?? {};
+      const normalized: Record<string, unknown> = {};
+      for (const key of Object.keys(args).sort()) {
+        if (key === "reason" || key === "important") {
+          continue;
+        }
+        normalized[key] = COORD_KEYS.has(key) ? coarseCoord(args[key]) : args[key];
+      }
+      return { name: call.function.name, arguments: normalized };
+    }),
   );
 }
 
@@ -329,6 +349,7 @@ export async function askAssistant(prompt: string): Promise<string> {
 
   let failed = false;
   let lastSignature = "";
+  let prevSignature = "";
   let repeatCount = 0;
   let consecutiveFailures = 0;
   let consecutiveRecoveryCycles = 0;
@@ -362,6 +383,7 @@ export async function askAssistant(prompt: string): Promise<string> {
     repeatCount = 0;
     consecutiveFailures = 0;
     lastSignature = "";
+    prevSignature = "";
     return true;
   };
 
@@ -421,12 +443,13 @@ export async function askAssistant(prompt: string): Promise<string> {
       }
 
       const signature = callSignature(reply.tool_calls);
-      if (signature === lastSignature) {
+      if (signature === lastSignature || (prevSignature !== "" && signature === prevSignature)) {
         repeatCount += 1;
       } else {
-        lastSignature = signature;
         repeatCount = 1;
       }
+      prevSignature = lastSignature;
+      lastSignature = signature;
 
       if (repeatCount >= TIER3_CHECKPOINT_THRESHOLD) {
         recordJournalError(journal, `repeated identical step ${repeatCount} times`);
@@ -568,14 +591,14 @@ export async function askAssistant(prompt: string): Promise<string> {
         messages.push({
           role: "user",
           content:
-            "Recovery hint: the last action repeated or failed. Inspect the latest screenshot carefully—check focus, adjust coordinates, or try a keyboard shortcut.",
+            "Recovery hint: you repeated the same area or action. Check the red crosshair in the screenshot—if it is off-target, shift x/y toward the exact button center using the grid lines, or try a keyboard shortcut (Enter/Tab/Escape).",
         });
       } else if (!batchStoppedEarly && stallLevel === TIER2_RECOVERY_THRESHOLD) {
         const fresh = await captureScreen().catch(() => null);
         messages.push({
           role: "user",
           content:
-            "Active recovery: the current approach is not working. Switch strategy now—press Escape if a modal is blocking, refocus the app with open_app, scroll to reveal the target, or use wait if the screen is still loading.",
+            "Active recovery: the current approach is stuck. Change strategy now—check the red crosshair and move at least 30+ units if clicking missed, press Enter/Escape, refocus the app, scroll, or wait if loading.",
           ...(fresh ? { images: [fresh.imageBase64] } : {}),
         });
       }

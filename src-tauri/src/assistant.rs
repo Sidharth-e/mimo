@@ -10,8 +10,8 @@ use xcap::{
 
 use crate::control::{self, Action};
 
-const MAX_CAPTURE_WIDTH: u32 = 1280;
-const CAPTURE_JPEG_QUALITY: u8 = 78;
+const MAX_CAPTURE_WIDTH: u32 = 1024;
+const CAPTURE_JPEG_QUALITY: u8 = 75;
 const GRID_MAX: f64 = 1000.0;
 
 const DIGIT_BITMAPS: [[u8; 7]; 10] = [
