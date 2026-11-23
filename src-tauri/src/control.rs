@@ -3,7 +3,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use enigo::{Axis, Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+#[cfg(not(target_os = "macos"))]
+use enigo::{Button, Coordinate};
+use enigo::{Axis, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use serde::Deserialize;
 
 const GRID: f64 = 1000.0;
@@ -14,8 +16,11 @@ const STOP_COOLDOWN: Duration = Duration::from_secs(6);
 const DIRECT_MOVE_THRESHOLD: f64 = 12.0;
 const MOVE_STEP_DELAY: Duration = Duration::from_millis(8);
 const DRAG_STEP_DELAY: Duration = Duration::from_millis(8);
+#[cfg(not(target_os = "macos"))]
 const SETTLE_POLL_DELAY: Duration = Duration::from_millis(6);
+#[cfg(not(target_os = "macos"))]
 const MAX_SETTLE_ATTEMPTS: usize = 10;
+#[cfg(not(target_os = "macos"))]
 const CURSOR_TOLERANCE_PX: i32 = 1;
 const CLICK_HOVER_SETTLE: Duration = Duration::from_millis(25);
 const CLICK_HOLD_DURATION: Duration = Duration::from_millis(25);
@@ -89,6 +94,7 @@ pub enum ScrollDirection {
     Right,
 }
 
+#[cfg(not(target_os = "macos"))]
 impl From<ClickButton> for Button {
     fn from(value: ClickButton) -> Self {
         match value {
@@ -130,6 +136,7 @@ fn new_enigo() -> Result<Enigo, String> {
     Enigo::new(&Settings::default()).map_err(|error| error.to_string())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn new_enigo_silent() -> Result<Enigo, String> {
     Enigo::new(&Settings {
         open_prompt_to_get_permissions: false,
@@ -159,6 +166,7 @@ fn screen_to_grid_axis(coord: i32, extent: i32) -> f64 {
     ((f64::from(coord) / f64::from(max_coord)) * GRID).clamp(0.0, GRID)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn grid_to_screen(enigo: &Enigo, x: f64, y: f64) -> Result<(i32, i32), String> {
     let (width, height) = enigo.main_display().map_err(|error| error.to_string())?;
     Ok((scale_axis(x, width), scale_axis(y, height)))
@@ -172,6 +180,7 @@ fn ease_out_point(start: (i32, i32), end: (i32, i32), progress: f64) -> (i32, i3
     (x.round() as i32, y.round() as i32)
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn is_within_tolerance(actual: (i32, i32), target: (i32, i32), tolerance: i32) -> bool {
     (actual.0 - target.0).abs() <= tolerance && (actual.1 - target.1).abs() <= tolerance
 }
@@ -228,6 +237,7 @@ fn resolve_click_count(double: bool, clicks: Option<u8>) -> u8 {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 fn settle_cursor_at(enigo: &mut Enigo, target_x: i32, target_y: i32) -> Result<(), String> {
     let target = (target_x, target_y);
     for attempt in 0..MAX_SETTLE_ATTEMPTS {
@@ -255,6 +265,7 @@ fn settle_cursor_at(enigo: &mut Enigo, target_x: i32, target_y: i32) -> Result<(
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn move_mouse_accurately(enigo: &mut Enigo, target_x: i32, target_y: i32) -> Result<(), String> {
     let path = match enigo.location() {
         Ok(start) => build_move_path(start, (target_x, target_y)),
@@ -276,17 +287,312 @@ fn move_mouse_accurately(enigo: &mut Enigo, target_x: i32, target_y: i32) -> Res
     settle_cursor_at(enigo, target_x, target_y)
 }
 
-pub fn cursor_grid_position() -> Option<(f64, f64)> {
-    let enigo = new_enigo_silent().ok()?;
-    let (x, y) = enigo.location().ok()?;
-    let (width, height) = enigo.main_display().ok()?;
-    if width <= 0 || height <= 0 {
-        return None;
+#[cfg(target_os = "macos")]
+mod macos_mouse {
+    use std::ffi::c_void;
+
+    use super::{
+        CLICK_HOLD_DURATION, CLICK_HOVER_SETTLE, ClickButton, DRAG_STEP_DELAY, MOVE_STEP_DELAY,
+        MULTI_CLICK_INTERVAL, POST_ACTION_SETTLE, build_drag_path, build_move_path,
+        ensure_not_stopped, is_stopped, scale_axis, screen_to_grid_axis,
+    };
+
+    const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    const K_CG_EVENT_LEFT_MOUSE_UP: u32 = 2;
+    const K_CG_EVENT_RIGHT_MOUSE_DOWN: u32 = 3;
+    const K_CG_EVENT_RIGHT_MOUSE_UP: u32 = 4;
+    const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+    const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
+    const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
+    const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
+
+    const K_CG_MOUSE_BUTTON_LEFT: u32 = 0;
+    const K_CG_MOUSE_BUTTON_RIGHT: u32 = 1;
+    const K_CG_MOUSE_BUTTON_CENTER: u32 = 2;
+
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
     }
-    Some((
-        screen_to_grid_axis(x, width),
-        screen_to_grid_axis(y, height),
-    ))
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGMainDisplayID() -> u32;
+        fn CGDisplayBounds(display: u32) -> CGRect;
+        fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
+        fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
+        fn CGEventCreate(source: *mut c_void) -> *mut c_void;
+        fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
+        fn CGEventCreateMouseEvent(
+            source: *mut c_void,
+            mouse_type: u32,
+            mouse_cursor_position: CGPoint,
+            mouse_button: u32,
+        ) -> *mut c_void;
+        fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(cf: *mut c_void);
+    }
+
+    fn main_display_bounds() -> CGRect {
+        unsafe { CGDisplayBounds(CGMainDisplayID()) }
+    }
+
+    pub fn grid_to_screen(x: f64, y: f64) -> Result<(i32, i32), String> {
+        let bounds = main_display_bounds();
+        let width = bounds.size.width.round() as i32;
+        let height = bounds.size.height.round() as i32;
+        if width <= 0 || height <= 0 {
+            return Err("invalid display bounds".into());
+        }
+        let origin_x = bounds.origin.x.round() as i32;
+        let origin_y = bounds.origin.y.round() as i32;
+        Ok((
+            origin_x + scale_axis(x, width),
+            origin_y + scale_axis(y, height),
+        ))
+    }
+
+    pub fn current_location() -> Option<(i32, i32)> {
+        unsafe {
+            let event = CGEventCreate(std::ptr::null_mut());
+            if event.is_null() {
+                return None;
+            }
+            let pt = CGEventGetLocation(event);
+            CFRelease(event);
+            Some((pt.x.round() as i32, pt.y.round() as i32))
+        }
+    }
+
+    pub fn cursor_grid_position() -> Option<(f64, f64)> {
+        let (x, y) = current_location()?;
+        let bounds = main_display_bounds();
+        let width = bounds.size.width.round() as i32;
+        let height = bounds.size.height.round() as i32;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        let rel_x = x - bounds.origin.x.round() as i32;
+        let rel_y = y - bounds.origin.y.round() as i32;
+        Some((
+            screen_to_grid_axis(rel_x, width),
+            screen_to_grid_axis(rel_y, height),
+        ))
+    }
+
+    fn post_mouse_event(
+        event_type: u32,
+        point: CGPoint,
+        button: u32,
+        click_state: Option<i64>,
+    ) -> Result<(), String> {
+        unsafe {
+            let event = CGEventCreateMouseEvent(std::ptr::null_mut(), event_type, point, button);
+            if event.is_null() {
+                return Err("failed to create mouse event".into());
+            }
+            if let Some(state) = click_state {
+                CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_CLICK_STATE, state);
+            }
+            CGEventPost(K_CG_HID_EVENT_TAP, event);
+            CFRelease(event);
+        }
+        Ok(())
+    }
+
+    fn warp_cursor(point: CGPoint) {
+        unsafe {
+            CGWarpMouseCursorPosition(point);
+            CGAssociateMouseAndMouseCursorPosition(1);
+        }
+    }
+
+    fn move_step(x: i32, y: i32) -> Result<(), String> {
+        let pt = CGPoint {
+            x: f64::from(x),
+            y: f64::from(y),
+        };
+        warp_cursor(pt);
+        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, pt, K_CG_MOUSE_BUTTON_LEFT, None)
+    }
+
+    pub fn move_mouse(target_x: i32, target_y: i32) -> Result<(), String> {
+        let path = match current_location() {
+            Some(start) => build_move_path(start, (target_x, target_y)),
+            None => vec![(target_x, target_y)],
+        };
+        let last_index = path.len().saturating_sub(1);
+        for (index, &(ix, iy)) in path.iter().enumerate() {
+            ensure_not_stopped()?;
+            move_step(ix, iy)?;
+            if index < last_index {
+                std::thread::sleep(MOVE_STEP_DELAY);
+            }
+        }
+        Ok(())
+    }
+
+    fn button_events(button: ClickButton) -> (u32, u32, u32) {
+        match button {
+            ClickButton::Left => (
+                K_CG_EVENT_LEFT_MOUSE_DOWN,
+                K_CG_EVENT_LEFT_MOUSE_UP,
+                K_CG_MOUSE_BUTTON_LEFT,
+            ),
+            ClickButton::Right => (
+                K_CG_EVENT_RIGHT_MOUSE_DOWN,
+                K_CG_EVENT_RIGHT_MOUSE_UP,
+                K_CG_MOUSE_BUTTON_RIGHT,
+            ),
+            ClickButton::Middle => (
+                K_CG_EVENT_OTHER_MOUSE_DOWN,
+                K_CG_EVENT_OTHER_MOUSE_UP,
+                K_CG_MOUSE_BUTTON_CENTER,
+            ),
+        }
+    }
+
+    pub fn click(target_x: i32, target_y: i32, button: ClickButton, count: u8) -> Result<(), String> {
+        move_mouse(target_x, target_y)?;
+        std::thread::sleep(CLICK_HOVER_SETTLE);
+
+        let pt = CGPoint {
+            x: f64::from(target_x),
+            y: f64::from(target_y),
+        };
+        let (down_type, up_type, cg_button) = button_events(button);
+
+        for index in 0..count {
+            ensure_not_stopped()?;
+            warp_cursor(pt);
+            let click_state = i64::from(index + 1);
+            post_mouse_event(down_type, pt, cg_button, Some(click_state))?;
+            std::thread::sleep(CLICK_HOLD_DURATION);
+            post_mouse_event(up_type, pt, cg_button, Some(click_state))?;
+            if index + 1 < count {
+                std::thread::sleep(MULTI_CLICK_INTERVAL);
+            }
+        }
+        std::thread::sleep(POST_ACTION_SETTLE);
+        Ok(())
+    }
+
+    pub fn drag(sx: i32, sy: i32, ex: i32, ey: i32) -> Result<(), String> {
+        let saved = current_location();
+        move_mouse(sx, sy)?;
+        std::thread::sleep(CLICK_HOVER_SETTLE);
+
+        let start_pt = CGPoint {
+            x: f64::from(sx),
+            y: f64::from(sy),
+        };
+        warp_cursor(start_pt);
+        post_mouse_event(
+            K_CG_EVENT_LEFT_MOUSE_DOWN,
+            start_pt,
+            K_CG_MOUSE_BUTTON_LEFT,
+            Some(1),
+        )?;
+        std::thread::sleep(CLICK_HOLD_DURATION);
+
+        let path = build_drag_path((sx, sy), (ex, ey));
+        for (ix, iy) in path {
+            let pt = CGPoint {
+                x: f64::from(ix),
+                y: f64::from(iy),
+            };
+            if is_stopped() {
+                let _ = post_mouse_event(
+                    K_CG_EVENT_LEFT_MOUSE_UP,
+                    pt,
+                    K_CG_MOUSE_BUTTON_LEFT,
+                    Some(1),
+                );
+                if let Some((rx, ry)) = saved {
+                    warp_cursor(CGPoint {
+                        x: f64::from(rx),
+                        y: f64::from(ry),
+                    });
+                }
+                return Err("computer control was stopped by the user".into());
+            }
+            warp_cursor(pt);
+            if let Err(error) = post_mouse_event(
+                K_CG_EVENT_LEFT_MOUSE_DRAGGED,
+                pt,
+                K_CG_MOUSE_BUTTON_LEFT,
+                None,
+            ) {
+                let _ = post_mouse_event(
+                    K_CG_EVENT_LEFT_MOUSE_UP,
+                    pt,
+                    K_CG_MOUSE_BUTTON_LEFT,
+                    Some(1),
+                );
+                return Err(error);
+            }
+            std::thread::sleep(DRAG_STEP_DELAY);
+        }
+
+        let end_pt = CGPoint {
+            x: f64::from(ex),
+            y: f64::from(ey),
+        };
+        warp_cursor(end_pt);
+        std::thread::sleep(CLICK_HOLD_DURATION);
+        let release_res = post_mouse_event(
+            K_CG_EVENT_LEFT_MOUSE_UP,
+            end_pt,
+            K_CG_MOUSE_BUTTON_LEFT,
+            Some(1),
+        );
+        std::thread::sleep(POST_ACTION_SETTLE);
+        release_res
+    }
+}
+
+pub fn cursor_grid_position() -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_mouse::cursor_grid_position()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let enigo = new_enigo_silent().ok()?;
+        let (x, y) = enigo.location().ok()?;
+        let (width, height) = enigo.main_display().ok()?;
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some((
+            screen_to_grid_axis(x, width),
+            screen_to_grid_axis(y, height),
+        ))
+    }
 }
 
 fn normalize_chord(chord: &str) -> String {
@@ -570,11 +876,21 @@ pub fn perform(action: Action) -> Result<(), String> {
         Action::OpenUrl { url } => open_url(&url),
         Action::OpenApp { name } => open_app(&name),
         Action::MoveMouse { x, y } => {
-            let mut enigo = new_enigo()?;
-            let (sx, sy) = grid_to_screen(&enigo, x, y)?;
-            move_mouse_accurately(&mut enigo, sx, sy)?;
-            std::thread::sleep(POST_ACTION_SETTLE);
-            Ok(())
+            #[cfg(target_os = "macos")]
+            {
+                let (sx, sy) = macos_mouse::grid_to_screen(x, y)?;
+                macos_mouse::move_mouse(sx, sy)?;
+                std::thread::sleep(POST_ACTION_SETTLE);
+                Ok(())
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut enigo = new_enigo()?;
+                let (sx, sy) = grid_to_screen(&enigo, x, y)?;
+                move_mouse_accurately(&mut enigo, sx, sy)?;
+                std::thread::sleep(POST_ACTION_SETTLE);
+                Ok(())
+            }
         }
         Action::Click {
             x,
@@ -583,28 +899,36 @@ pub fn perform(action: Action) -> Result<(), String> {
             double,
             clicks,
         } => {
-            let mut enigo = new_enigo()?;
-            let (sx, sy) = grid_to_screen(&enigo, x, y)?;
-            move_mouse_accurately(&mut enigo, sx, sy)?;
-            std::thread::sleep(CLICK_HOVER_SETTLE);
             let count = resolve_click_count(double, clicks);
-            let btn: Button = button.into();
-            for index in 0..count {
-                ensure_not_stopped()?;
-                settle_cursor_at(&mut enigo, sx, sy)?;
-                enigo
-                    .button(btn, Direction::Press)
-                    .map_err(|error| error.to_string())?;
-                std::thread::sleep(CLICK_HOLD_DURATION);
-                enigo
-                    .button(btn, Direction::Release)
-                    .map_err(|error| error.to_string())?;
-                if index + 1 < count {
-                    std::thread::sleep(MULTI_CLICK_INTERVAL);
-                }
+            #[cfg(target_os = "macos")]
+            {
+                let (sx, sy) = macos_mouse::grid_to_screen(x, y)?;
+                macos_mouse::click(sx, sy, button, count)
             }
-            std::thread::sleep(POST_ACTION_SETTLE);
-            Ok(())
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut enigo = new_enigo()?;
+                let (sx, sy) = grid_to_screen(&enigo, x, y)?;
+                move_mouse_accurately(&mut enigo, sx, sy)?;
+                std::thread::sleep(CLICK_HOVER_SETTLE);
+                let btn: Button = button.into();
+                for index in 0..count {
+                    ensure_not_stopped()?;
+                    settle_cursor_at(&mut enigo, sx, sy)?;
+                    enigo
+                        .button(btn, Direction::Press)
+                        .map_err(|error| error.to_string())?;
+                    std::thread::sleep(CLICK_HOLD_DURATION);
+                    enigo
+                        .button(btn, Direction::Release)
+                        .map_err(|error| error.to_string())?;
+                    if index + 1 < count {
+                        std::thread::sleep(MULTI_CLICK_INTERVAL);
+                    }
+                }
+                std::thread::sleep(POST_ACTION_SETTLE);
+                Ok(())
+            }
         }
         Action::Drag {
             from_x,
@@ -612,42 +936,51 @@ pub fn perform(action: Action) -> Result<(), String> {
             to_x,
             to_y,
         } => {
-            let mut enigo = new_enigo()?;
-            let saved = enigo.location().ok();
-            let (sx, sy) = grid_to_screen(&enigo, from_x, from_y)?;
-            let (ex, ey) = grid_to_screen(&enigo, to_x, to_y)?;
-            move_mouse_accurately(&mut enigo, sx, sy)?;
-            std::thread::sleep(CLICK_HOVER_SETTLE);
-            settle_cursor_at(&mut enigo, sx, sy)?;
-            enigo
-                .button(Button::Left, Direction::Press)
-                .map_err(|error| error.to_string())?;
-            std::thread::sleep(CLICK_HOLD_DURATION);
-            let path = build_drag_path((sx, sy), (ex, ey));
-            for (ix, iy) in path {
-                if is_stopped() {
-                    let _ = enigo.button(Button::Left, Direction::Release);
-                    if let Some((rx, ry)) = saved {
-                        let _ = enigo.move_mouse(rx, ry, Coordinate::Abs);
+            #[cfg(target_os = "macos")]
+            {
+                let (sx, sy) = macos_mouse::grid_to_screen(from_x, from_y)?;
+                let (ex, ey) = macos_mouse::grid_to_screen(to_x, to_y)?;
+                macos_mouse::drag(sx, sy, ex, ey)
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let mut enigo = new_enigo()?;
+                let saved = enigo.location().ok();
+                let (sx, sy) = grid_to_screen(&enigo, from_x, from_y)?;
+                let (ex, ey) = grid_to_screen(&enigo, to_x, to_y)?;
+                move_mouse_accurately(&mut enigo, sx, sy)?;
+                std::thread::sleep(CLICK_HOVER_SETTLE);
+                settle_cursor_at(&mut enigo, sx, sy)?;
+                enigo
+                    .button(Button::Left, Direction::Press)
+                    .map_err(|error| error.to_string())?;
+                std::thread::sleep(CLICK_HOLD_DURATION);
+                let path = build_drag_path((sx, sy), (ex, ey));
+                for (ix, iy) in path {
+                    if is_stopped() {
+                        let _ = enigo.button(Button::Left, Direction::Release);
+                        if let Some((rx, ry)) = saved {
+                            let _ = enigo.move_mouse(rx, ry, Coordinate::Abs);
+                        }
+                        return Err("computer control was stopped by the user".into());
                     }
-                    return Err("computer control was stopped by the user".into());
+                    if let Err(error) = enigo.move_mouse(ix, iy, Coordinate::Abs) {
+                        let _ = enigo.button(Button::Left, Direction::Release);
+                        return Err(error.to_string());
+                    }
+                    std::thread::sleep(DRAG_STEP_DELAY);
                 }
-                if let Err(error) = enigo.move_mouse(ix, iy, Coordinate::Abs) {
+                if let Err(error) = settle_cursor_at(&mut enigo, ex, ey) {
                     let _ = enigo.button(Button::Left, Direction::Release);
-                    return Err(error.to_string());
+                    return Err(error);
                 }
-                std::thread::sleep(DRAG_STEP_DELAY);
+                std::thread::sleep(CLICK_HOLD_DURATION);
+                let release_res = enigo
+                    .button(Button::Left, Direction::Release)
+                    .map_err(|error| error.to_string());
+                std::thread::sleep(POST_ACTION_SETTLE);
+                release_res
             }
-            if let Err(error) = settle_cursor_at(&mut enigo, ex, ey) {
-                let _ = enigo.button(Button::Left, Direction::Release);
-                return Err(error);
-            }
-            std::thread::sleep(CLICK_HOLD_DURATION);
-            let release_res = enigo
-                .button(Button::Left, Direction::Release)
-                .map_err(|error| error.to_string());
-            std::thread::sleep(POST_ACTION_SETTLE);
-            release_res
         }
         Action::TypeText { text, press_return } => {
             if text.chars().count() > MAX_TEXT_CHARS {
@@ -677,8 +1010,16 @@ pub fn perform(action: Action) -> Result<(), String> {
         } => {
             let mut enigo = new_enigo()?;
             if let (Some(gx), Some(gy)) = (x, y) {
-                let (sx, sy) = grid_to_screen(&enigo, gx, gy)?;
-                move_mouse_accurately(&mut enigo, sx, sy)?;
+                #[cfg(target_os = "macos")]
+                {
+                    let (sx, sy) = macos_mouse::grid_to_screen(gx, gy)?;
+                    macos_mouse::move_mouse(sx, sy)?;
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let (sx, sy) = grid_to_screen(&enigo, gx, gy)?;
+                    move_mouse_accurately(&mut enigo, sx, sy)?;
+                }
                 std::thread::sleep(CLICK_HOVER_SETTLE);
             }
             let magnitude = amount.abs().clamp(1, MAX_SCROLL);

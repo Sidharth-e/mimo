@@ -84,15 +84,24 @@ fn set_pixel(img: &mut RgbImage, x: i32, y: i32, color: [u8; 3]) {
 }
 
 fn draw_number_pill(img: &mut RgbImage, text: &str, left: i32, top: i32) {
+    let scale = 2;
+    let char_w = 5 * scale;
+    let char_h = 7 * scale;
+    let gap = scale;
     let char_count = text.len() as i32;
-    let pad_x = 3;
-    let pad_y = 2;
-    let pill_w = char_count * 6 - 1 + pad_x * 2;
-    let pill_h = 7 + pad_y * 2;
+    let pad_x = 4;
+    let pad_y = 3;
+    let pill_w = char_count * (char_w + gap) - gap + pad_x * 2;
+    let pill_h = char_h + pad_y * 2;
 
     for dy in 0..pill_h {
         for dx in 0..pill_w {
-            blend_pixel(img, left + dx, top + dy, [14, 18, 28], 0.78);
+            let is_border = dx == 0 || dy == 0 || dx == pill_w - 1 || dy == pill_h - 1;
+            if is_border {
+                blend_pixel(img, left + dx, top + dy, [160, 210, 255], 0.55);
+            } else {
+                blend_pixel(img, left + dx, top + dy, [10, 14, 24], 0.86);
+            }
         }
     }
 
@@ -101,12 +110,21 @@ fn draw_number_pill(img: &mut RgbImage, text: &str, left: i32, top: i32) {
             continue;
         }
         let glyph = DIGIT_BITMAPS[(ch - b'0') as usize];
-        let ox = left + pad_x + (idx as i32) * 6;
+        let ox = left + pad_x + (idx as i32) * (char_w + gap);
         let oy = top + pad_y;
         for (row_idx, &row_bits) in glyph.iter().enumerate() {
             for col_idx in 0..5 {
                 if (row_bits & (1 << (4 - col_idx))) != 0 {
-                    set_pixel(img, ox + col_idx, oy + row_idx as i32, [255, 255, 255]);
+                    for sy in 0..scale {
+                        for sx in 0..scale {
+                            set_pixel(
+                                img,
+                                ox + col_idx * scale + sx,
+                                oy + (row_idx as i32) * scale + sy,
+                                [255, 255, 255],
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -120,6 +138,25 @@ fn draw_grid_lines(img: &mut RgbImage) {
         return;
     }
 
+    for step in (50..=950).step_by(100) {
+        let gx = grid_to_image_pixel(f64::from(step), width) as i32;
+        let gy = grid_to_image_pixel(f64::from(step), height) as i32;
+
+        for y in 0..height as i32 {
+            if (y / 3) % 2 == 0 {
+                blend_pixel(img, gx, y, [180, 225, 255], 0.16);
+            }
+        }
+        for x in 0..width as i32 {
+            if (x / 3) % 2 == 0 {
+                blend_pixel(img, x, gy, [180, 225, 255], 0.16);
+            }
+        }
+    }
+
+    let pill_w_3 = 42_i32;
+    let pill_h = 20_i32;
+
     for step in (100..=900).step_by(100) {
         let gx = grid_to_image_pixel(f64::from(step), width) as i32;
         let gy = grid_to_image_pixel(f64::from(step), height) as i32;
@@ -128,32 +165,28 @@ fn draw_grid_lines(img: &mut RgbImage) {
             let color = if (y / 4) % 2 == 0 {
                 [190, 235, 255]
             } else {
-                [20, 26, 38]
+                [15, 20, 32]
             };
-            blend_pixel(img, gx, y, color, 0.28);
+            blend_pixel(img, gx, y, color, 0.40);
         }
 
         for x in 0..width as i32 {
             let color = if (x / 4) % 2 == 0 {
                 [190, 235, 255]
             } else {
-                [20, 26, 38]
+                [15, 20, 32]
             };
-            blend_pixel(img, x, gy, color, 0.28);
+            blend_pixel(img, x, gy, color, 0.40);
         }
 
         let label = step.to_string();
-        draw_number_pill(img, &label, (gx - 11).max(2), 2);
-        draw_number_pill(img, &label, 2, (gy - 5).max(16));
-    }
+        let x_left = (gx - pill_w_3 / 2).clamp(2, (width as i32 - pill_w_3 - 2).max(2));
+        let y_top = (gy - pill_h / 2).clamp(24, (height as i32 - pill_h - 24).max(24));
 
-    for step in (50..=950).step_by(100) {
-        let gx = grid_to_image_pixel(f64::from(step), width) as i32;
-        let gy = grid_to_image_pixel(f64::from(step), height) as i32;
-        for d in 0..7 {
-            blend_pixel(img, gx, d, [255, 255, 255], 0.55);
-            blend_pixel(img, d, gy, [255, 255, 255], 0.55);
-        }
+        draw_number_pill(img, &label, x_left, 2);
+        draw_number_pill(img, &label, x_left, (height as i32 - pill_h - 2).max(2));
+        draw_number_pill(img, &label, 2, y_top);
+        draw_number_pill(img, &label, (width as i32 - pill_w_3 - 2).max(2), y_top);
     }
 }
 
@@ -239,11 +272,37 @@ fn capture_primary(cursor: Option<&GridPoint>) -> Result<String, String> {
     Ok(STANDARD.encode(buffer.into_inner()))
 }
 
+#[cfg(target_os = "macos")]
+fn set_overlay_alpha(window: &WebviewWindow, alpha: f64) {
+    use tauri_nspanel::ManagerExt;
+    let target = window.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = window.run_on_main_thread(move || {
+        if let Ok(panel) = target.app_handle().get_webview_panel(target.label()) {
+            panel.set_alpha_value(alpha);
+        }
+        let _ = tx.send(());
+    });
+    let _ = rx.recv_timeout(std::time::Duration::from_millis(80));
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_overlay_alpha(_window: &WebviewWindow, _alpha: f64) {}
+
 #[tauri::command]
-pub async fn capture_screen() -> Result<ScreenCapture, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn capture_screen(app: AppHandle) -> Result<ScreenCapture, String> {
+    let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(window) = &overlay {
+            set_overlay_alpha(window, 0.0);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let cursor = current_cursor_point();
-        let image_base64 = capture_primary(cursor.as_ref())?;
+        let capture_result = capture_primary(cursor.as_ref());
+        if let Some(window) = &overlay {
+            set_overlay_alpha(window, 1.0);
+        }
+        let image_base64 = capture_result?;
         Ok(ScreenCapture {
             image_base64,
             cursor,
