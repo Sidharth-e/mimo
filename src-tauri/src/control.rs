@@ -16,9 +16,7 @@ const STOP_COOLDOWN: Duration = Duration::from_secs(6);
 const DIRECT_MOVE_THRESHOLD: f64 = 12.0;
 const MOVE_STEP_DELAY: Duration = Duration::from_millis(8);
 const DRAG_STEP_DELAY: Duration = Duration::from_millis(8);
-#[cfg(not(target_os = "macos"))]
 const SETTLE_POLL_DELAY: Duration = Duration::from_millis(6);
-#[cfg(not(target_os = "macos"))]
 const MAX_SETTLE_ATTEMPTS: usize = 10;
 #[cfg(not(target_os = "macos"))]
 const CURSOR_TOLERANCE_PX: i32 = 1;
@@ -145,6 +143,30 @@ fn new_enigo_silent() -> Result<Enigo, String> {
     .map_err(|error| error.to_string())
 }
 
+#[cfg(target_os = "macos")]
+fn scale_axis_f64(value: f64, extent: f64) -> f64 {
+    if extent <= 1.0 {
+        return 0.0;
+    }
+    let max_coord = extent - 1.0;
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, GRID)
+    } else {
+        0.0
+    };
+    (clamped / GRID) * max_coord
+}
+
+#[cfg(target_os = "macos")]
+fn screen_to_grid_axis_f64(coord: f64, extent: f64) -> f64 {
+    if extent <= 1.0 {
+        return 0.0;
+    }
+    let max_coord = extent - 1.0;
+    ((coord / max_coord) * GRID).clamp(0.0, GRID)
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
 fn scale_axis(value: f64, extent: i32) -> i32 {
     if extent <= 1 {
         return 0;
@@ -158,6 +180,7 @@ fn scale_axis(value: f64, extent: i32) -> i32 {
     ((clamped / GRID) * f64::from(max_coord)).round() as i32
 }
 
+#[cfg(any(test, not(target_os = "macos")))]
 fn screen_to_grid_axis(coord: i32, extent: i32) -> f64 {
     if extent <= 1 {
         return 0.0;
@@ -292,9 +315,10 @@ mod macos_mouse {
     use std::ffi::c_void;
 
     use super::{
-        CLICK_HOLD_DURATION, CLICK_HOVER_SETTLE, ClickButton, DRAG_STEP_DELAY, MOVE_STEP_DELAY,
-        MULTI_CLICK_INTERVAL, POST_ACTION_SETTLE, build_drag_path, build_move_path,
-        ensure_not_stopped, is_stopped, scale_axis, screen_to_grid_axis,
+        CLICK_HOLD_DURATION, CLICK_HOVER_SETTLE, ClickButton, DRAG_STEP_DELAY, MAX_SETTLE_ATTEMPTS,
+        MOVE_STEP_DELAY, MULTI_CLICK_INTERVAL, POST_ACTION_SETTLE, SETTLE_POLL_DELAY,
+        build_drag_path, build_move_path, ensure_not_stopped, is_stopped, scale_axis_f64,
+        screen_to_grid_axis_f64,
     };
 
     const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
@@ -312,6 +336,10 @@ mod macos_mouse {
 
     const K_CG_HID_EVENT_TAP: u32 = 0;
     const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+    const K_CG_MOUSE_EVENT_DELTA_X: u32 = 4;
+    const K_CG_MOUSE_EVENT_DELTA_Y: u32 = 5;
+    const K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE: i32 = 1;
+    const CURSOR_TOLERANCE_PT: f64 = 0.5;
 
     #[repr(C)]
     #[derive(Clone, Copy)]
@@ -340,6 +368,8 @@ mod macos_mouse {
         fn CGDisplayBounds(display: u32) -> CGRect;
         fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
         fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
+        fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
+        fn CGEventSourceSetLocalEventsSuppressionInterval(source: *mut c_void, seconds: f64);
         fn CGEventCreate(source: *mut c_void) -> *mut c_void;
         fn CGEventGetLocation(event: *mut c_void) -> CGPoint;
         fn CGEventCreateMouseEvent(
@@ -357,26 +387,50 @@ mod macos_mouse {
         fn CFRelease(cf: *mut c_void);
     }
 
+    struct EventSource(*mut c_void);
+
+    impl EventSource {
+        fn new() -> Self {
+            unsafe {
+                let source = CGEventSourceCreate(K_CG_EVENT_SOURCE_STATE_HID_SYSTEM_STATE);
+                if !source.is_null() {
+                    CGEventSourceSetLocalEventsSuppressionInterval(source, 0.0);
+                }
+                Self(source)
+            }
+        }
+
+        fn as_ptr(&self) -> *mut c_void {
+            self.0
+        }
+    }
+
+    impl Drop for EventSource {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CFRelease(self.0);
+                }
+            }
+        }
+    }
+
     fn main_display_bounds() -> CGRect {
         unsafe { CGDisplayBounds(CGMainDisplayID()) }
     }
 
-    pub fn grid_to_screen(x: f64, y: f64) -> Result<(i32, i32), String> {
+    pub fn grid_to_screen(x: f64, y: f64) -> Result<(f64, f64), String> {
         let bounds = main_display_bounds();
-        let width = bounds.size.width.round() as i32;
-        let height = bounds.size.height.round() as i32;
-        if width <= 0 || height <= 0 {
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
             return Err("invalid display bounds".into());
         }
-        let origin_x = bounds.origin.x.round() as i32;
-        let origin_y = bounds.origin.y.round() as i32;
         Ok((
-            origin_x + scale_axis(x, width),
-            origin_y + scale_axis(y, height),
+            bounds.origin.x + scale_axis_f64(x, bounds.size.width),
+            bounds.origin.y + scale_axis_f64(y, bounds.size.height),
         ))
     }
 
-    pub fn current_location() -> Option<(i32, i32)> {
+    pub fn current_location() -> Option<(f64, f64)> {
         unsafe {
             let event = CGEventCreate(std::ptr::null_mut());
             if event.is_null() {
@@ -384,39 +438,43 @@ mod macos_mouse {
             }
             let pt = CGEventGetLocation(event);
             CFRelease(event);
-            Some((pt.x.round() as i32, pt.y.round() as i32))
+            Some((pt.x, pt.y))
         }
     }
 
     pub fn cursor_grid_position() -> Option<(f64, f64)> {
         let (x, y) = current_location()?;
         let bounds = main_display_bounds();
-        let width = bounds.size.width.round() as i32;
-        let height = bounds.size.height.round() as i32;
-        if width <= 0 || height <= 0 {
+        if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
             return None;
         }
-        let rel_x = x - bounds.origin.x.round() as i32;
-        let rel_y = y - bounds.origin.y.round() as i32;
+        let rel_x = x - bounds.origin.x;
+        let rel_y = y - bounds.origin.y;
         Some((
-            screen_to_grid_axis(rel_x, width),
-            screen_to_grid_axis(rel_y, height),
+            screen_to_grid_axis_f64(rel_x, bounds.size.width),
+            screen_to_grid_axis_f64(rel_y, bounds.size.height),
         ))
     }
 
     fn post_mouse_event(
+        source: &EventSource,
         event_type: u32,
         point: CGPoint,
         button: u32,
         click_state: Option<i64>,
+        delta: Option<(f64, f64)>,
     ) -> Result<(), String> {
         unsafe {
-            let event = CGEventCreateMouseEvent(std::ptr::null_mut(), event_type, point, button);
+            let event = CGEventCreateMouseEvent(source.as_ptr(), event_type, point, button);
             if event.is_null() {
                 return Err("failed to create mouse event".into());
             }
             if let Some(state) = click_state {
                 CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_CLICK_STATE, state);
+            }
+            if let Some((dx, dy)) = delta {
+                CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_DELTA_X, dx.round() as i64);
+                CGEventSetIntegerValueField(event, K_CG_MOUSE_EVENT_DELTA_Y, dy.round() as i64);
             }
             CGEventPost(K_CG_HID_EVENT_TAP, event);
             CFRelease(event);
@@ -431,29 +489,85 @@ mod macos_mouse {
         }
     }
 
-    fn move_step(x: i32, y: i32) -> Result<(), String> {
-        let pt = CGPoint {
-            x: f64::from(x),
-            y: f64::from(y),
-        };
-        warp_cursor(pt);
-        post_mouse_event(K_CG_EVENT_MOUSE_MOVED, pt, K_CG_MOUSE_BUTTON_LEFT, None)
+    fn is_within_pt(actual: (f64, f64), target: (f64, f64), tolerance: f64) -> bool {
+        (actual.0 - target.0).abs() <= tolerance && (actual.1 - target.1).abs() <= tolerance
     }
 
-    pub fn move_mouse(target_x: i32, target_y: i32) -> Result<(), String> {
-        let path = match current_location() {
-            Some(start) => build_move_path(start, (target_x, target_y)),
-            None => vec![(target_x, target_y)],
+    fn settle_cursor_at(source: &EventSource, target_x: f64, target_y: f64) -> Result<(), String> {
+        let target = (target_x, target_y);
+        let pt = CGPoint {
+            x: target_x,
+            y: target_y,
         };
+        for attempt in 0..MAX_SETTLE_ATTEMPTS {
+            ensure_not_stopped()?;
+            if let Some(actual) = current_location() {
+                if is_within_pt(actual, target, CURSOR_TOLERANCE_PT) {
+                    return Ok(());
+                }
+                if attempt >= 2 && is_within_pt(actual, target, 1.0) {
+                    return Ok(());
+                }
+            } else if attempt > 0 {
+                return Ok(());
+            }
+            if attempt >= 2 {
+                warp_cursor(pt);
+            }
+            post_mouse_event(
+                source,
+                K_CG_EVENT_MOUSE_MOVED,
+                pt,
+                K_CG_MOUSE_BUTTON_LEFT,
+                None,
+                None,
+            )?;
+            std::thread::sleep(SETTLE_POLL_DELAY);
+        }
+        Ok(())
+    }
+
+    fn move_mouse_with_source(
+        source: &EventSource,
+        target_x: f64,
+        target_y: f64,
+    ) -> Result<(), String> {
+        let start = current_location();
+        let target_i = (target_x.round() as i32, target_y.round() as i32);
+        let path = match start {
+            Some((sx, sy)) => build_move_path((sx.round() as i32, sy.round() as i32), target_i),
+            None => vec![target_i],
+        };
+        let mut prev = start.unwrap_or((target_x, target_y));
         let last_index = path.len().saturating_sub(1);
         for (index, &(ix, iy)) in path.iter().enumerate() {
             ensure_not_stopped()?;
-            move_step(ix, iy)?;
+            let (px, py) = if index == last_index {
+                (target_x, target_y)
+            } else {
+                (f64::from(ix), f64::from(iy))
+            };
+            let pt = CGPoint { x: px, y: py };
+            post_mouse_event(
+                source,
+                K_CG_EVENT_MOUSE_MOVED,
+                pt,
+                K_CG_MOUSE_BUTTON_LEFT,
+                None,
+                Some((px - prev.0, py - prev.1)),
+            )?;
+            prev = (px, py);
             if index < last_index {
                 std::thread::sleep(MOVE_STEP_DELAY);
             }
         }
-        Ok(())
+        std::thread::sleep(SETTLE_POLL_DELAY);
+        settle_cursor_at(source, target_x, target_y)
+    }
+
+    pub fn move_mouse(target_x: f64, target_y: f64) -> Result<(), String> {
+        let source = EventSource::new();
+        move_mouse_with_source(&source, target_x, target_y)
     }
 
     fn button_events(button: ClickButton) -> (u32, u32, u32) {
@@ -476,23 +590,23 @@ mod macos_mouse {
         }
     }
 
-    pub fn click(target_x: i32, target_y: i32, button: ClickButton, count: u8) -> Result<(), String> {
-        move_mouse(target_x, target_y)?;
+    pub fn click(target_x: f64, target_y: f64, button: ClickButton, count: u8) -> Result<(), String> {
+        let source = EventSource::new();
+        move_mouse_with_source(&source, target_x, target_y)?;
         std::thread::sleep(CLICK_HOVER_SETTLE);
 
         let pt = CGPoint {
-            x: f64::from(target_x),
-            y: f64::from(target_y),
+            x: target_x,
+            y: target_y,
         };
         let (down_type, up_type, cg_button) = button_events(button);
 
         for index in 0..count {
             ensure_not_stopped()?;
-            warp_cursor(pt);
             let click_state = i64::from(index + 1);
-            post_mouse_event(down_type, pt, cg_button, Some(click_state))?;
+            post_mouse_event(&source, down_type, pt, cg_button, Some(click_state), None)?;
             std::thread::sleep(CLICK_HOLD_DURATION);
-            post_mouse_event(up_type, pt, cg_button, Some(click_state))?;
+            post_mouse_event(&source, up_type, pt, cg_button, Some(click_state), None)?;
             if index + 1 < count {
                 std::thread::sleep(MULTI_CLICK_INTERVAL);
             }
@@ -501,74 +615,81 @@ mod macos_mouse {
         Ok(())
     }
 
-    pub fn drag(sx: i32, sy: i32, ex: i32, ey: i32) -> Result<(), String> {
+    pub fn drag(sx: f64, sy: f64, ex: f64, ey: f64) -> Result<(), String> {
+        let source = EventSource::new();
         let saved = current_location();
-        move_mouse(sx, sy)?;
+        move_mouse_with_source(&source, sx, sy)?;
         std::thread::sleep(CLICK_HOVER_SETTLE);
 
-        let start_pt = CGPoint {
-            x: f64::from(sx),
-            y: f64::from(sy),
-        };
-        warp_cursor(start_pt);
+        let start_pt = CGPoint { x: sx, y: sy };
         post_mouse_event(
+            &source,
             K_CG_EVENT_LEFT_MOUSE_DOWN,
             start_pt,
             K_CG_MOUSE_BUTTON_LEFT,
             Some(1),
+            None,
         )?;
         std::thread::sleep(CLICK_HOLD_DURATION);
 
-        let path = build_drag_path((sx, sy), (ex, ey));
-        for (ix, iy) in path {
-            let pt = CGPoint {
-                x: f64::from(ix),
-                y: f64::from(iy),
+        let path = build_drag_path(
+            (sx.round() as i32, sy.round() as i32),
+            (ex.round() as i32, ey.round() as i32),
+        );
+        let last_index = path.len().saturating_sub(1);
+        let mut prev = (sx, sy);
+        for (index, &(ix, iy)) in path.iter().enumerate() {
+            let (px, py) = if index == last_index {
+                (ex, ey)
+            } else {
+                (f64::from(ix), f64::from(iy))
             };
+            let pt = CGPoint { x: px, y: py };
             if is_stopped() {
                 let _ = post_mouse_event(
+                    &source,
                     K_CG_EVENT_LEFT_MOUSE_UP,
                     pt,
                     K_CG_MOUSE_BUTTON_LEFT,
                     Some(1),
+                    None,
                 );
                 if let Some((rx, ry)) = saved {
-                    warp_cursor(CGPoint {
-                        x: f64::from(rx),
-                        y: f64::from(ry),
-                    });
+                    warp_cursor(CGPoint { x: rx, y: ry });
                 }
                 return Err("computer control was stopped by the user".into());
             }
-            warp_cursor(pt);
             if let Err(error) = post_mouse_event(
+                &source,
                 K_CG_EVENT_LEFT_MOUSE_DRAGGED,
                 pt,
                 K_CG_MOUSE_BUTTON_LEFT,
                 None,
+                Some((px - prev.0, py - prev.1)),
             ) {
                 let _ = post_mouse_event(
+                    &source,
                     K_CG_EVENT_LEFT_MOUSE_UP,
                     pt,
                     K_CG_MOUSE_BUTTON_LEFT,
                     Some(1),
+                    None,
                 );
                 return Err(error);
             }
+            prev = (px, py);
             std::thread::sleep(DRAG_STEP_DELAY);
         }
 
-        let end_pt = CGPoint {
-            x: f64::from(ex),
-            y: f64::from(ey),
-        };
-        warp_cursor(end_pt);
+        let end_pt = CGPoint { x: ex, y: ey };
         std::thread::sleep(CLICK_HOLD_DURATION);
         let release_res = post_mouse_event(
+            &source,
             K_CG_EVENT_LEFT_MOUSE_UP,
             end_pt,
             K_CG_MOUSE_BUTTON_LEFT,
             Some(1),
+            None,
         );
         std::thread::sleep(POST_ACTION_SETTLE);
         release_res
@@ -1145,5 +1266,21 @@ mod tests {
         assert!(!is_within_tolerance((101, 200), (100, 200), 0));
         assert!(is_within_tolerance((101, 199), (100, 200), 1));
         assert!(!is_within_tolerance((102, 200), (100, 200), 1));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn f64_axis_scaling_round_trips_subpoint_coordinates() {
+        for extent in [1440.0_f64, 1512.0, 1728.0, 1920.0] {
+            for grid in [0.0_f64, 125.5, 500.0, 777.25, 1000.0] {
+                let pt = scale_axis_f64(grid, extent);
+                assert!(pt >= 0.0 && pt <= extent - 1.0);
+                let back = screen_to_grid_axis_f64(pt, extent);
+                assert!((back - grid).abs() < 1e-9);
+            }
+        }
+        assert_eq!(scale_axis_f64(-10.0, 1512.0), 0.0);
+        assert_eq!(scale_axis_f64(1500.0, 1512.0), 1511.0);
+        assert_eq!(scale_axis_f64(f64::NAN, 1512.0), 0.0);
     }
 }

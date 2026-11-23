@@ -10,8 +10,10 @@ use xcap::{
 
 use crate::control::{self, Action};
 
-const MAX_CAPTURE_WIDTH: u32 = 1024;
-const CAPTURE_JPEG_QUALITY: u8 = 75;
+const MAX_CAPTURE_WIDTH: u32 = 1440;
+const ZOOM_TARGET_WIDTH: u32 = 768;
+const DEFAULT_ZOOM_SPAN: f64 = 160.0;
+const CAPTURE_JPEG_QUALITY: u8 = 82;
 const GRID_MAX: f64 = 1000.0;
 
 const DIGIT_BITMAPS: [[u8; 7]; 10] = [
@@ -136,6 +138,17 @@ fn draw_grid_lines(img: &mut RgbImage) {
     let height = img.height();
     if width < 64 || height < 64 {
         return;
+    }
+
+    for step in (25..=975).step_by(50) {
+        let gx = grid_to_image_pixel(f64::from(step), width) as i32;
+        let gy = grid_to_image_pixel(f64::from(step), height) as i32;
+        for d in 0..8 {
+            blend_pixel(img, gx, d, [200, 235, 255], 0.55);
+            blend_pixel(img, gx, height as i32 - 1 - d, [200, 235, 255], 0.55);
+            blend_pixel(img, d, gy, [200, 235, 255], 0.55);
+            blend_pixel(img, width as i32 - 1 - d, gy, [200, 235, 255], 0.55);
+        }
     }
 
     for step in (50..=950).step_by(100) {
@@ -289,6 +302,156 @@ fn set_overlay_alpha(window: &WebviewWindow, alpha: f64) {
 #[cfg(not(target_os = "macos"))]
 fn set_overlay_alpha(_window: &WebviewWindow, _alpha: f64) {}
 
+fn region_bounds(center: f64, span: f64) -> (f64, f64) {
+    let s = if span.is_finite() {
+        span.clamp(60.0, 400.0)
+    } else {
+        DEFAULT_ZOOM_SPAN
+    };
+    let c = if center.is_finite() {
+        center.clamp(0.0, GRID_MAX)
+    } else {
+        GRID_MAX / 2.0
+    };
+    let half = s / 2.0;
+    let start = (c - half).clamp(0.0, GRID_MAX - s);
+    let end = (start + s).min(GRID_MAX);
+    (start, end)
+}
+
+fn grid_to_region_pixel(value: f64, start: f64, end: f64, extent: u32) -> Option<i32> {
+    if extent <= 1 || end <= start || value < start || value > end {
+        return None;
+    }
+    let frac = (value - start) / (end - start);
+    Some((frac * f64::from(extent - 1)).round() as i32)
+}
+
+fn draw_region_overlay(
+    img: &mut RgbImage,
+    x0: f64,
+    x1: f64,
+    y0: f64,
+    y1: f64,
+    cursor: Option<&GridPoint>,
+) {
+    let width = img.width();
+    let height = img.height();
+    if width < 64 || height < 64 {
+        return;
+    }
+
+    let first_x = (x0 / 10.0).ceil() as i32 * 10;
+    let last_x = (x1 / 10.0).floor() as i32 * 10;
+    for gx_val in (first_x..=last_x).step_by(10) {
+        if let Some(px) = grid_to_region_pixel(f64::from(gx_val), x0, x1, width) {
+            let is_major = gx_val % 20 == 0;
+            for y in 0..height as i32 {
+                if is_major {
+                    let color = if (y / 4) % 2 == 0 {
+                        [190, 235, 255]
+                    } else {
+                        [15, 20, 32]
+                    };
+                    blend_pixel(img, px, y, color, if gx_val % 50 == 0 { 0.50 } else { 0.34 });
+                } else if (y / 3) % 2 == 0 {
+                    blend_pixel(img, px, y, [180, 225, 255], 0.18);
+                }
+            }
+            if is_major {
+                let label = gx_val.to_string();
+                let pill_w = (label.len() as i32) * 12 + 8;
+                let left = (px - pill_w / 2).clamp(2, (width as i32 - pill_w - 2).max(2));
+                draw_number_pill(img, &label, left, 2);
+                draw_number_pill(img, &label, left, (height as i32 - 22).max(2));
+            }
+        }
+    }
+
+    let first_y = (y0 / 10.0).ceil() as i32 * 10;
+    let last_y = (y1 / 10.0).floor() as i32 * 10;
+    for gy_val in (first_y..=last_y).step_by(10) {
+        if let Some(py) = grid_to_region_pixel(f64::from(gy_val), y0, y1, height) {
+            let is_major = gy_val % 20 == 0;
+            for x in 0..width as i32 {
+                if is_major {
+                    let color = if (x / 4) % 2 == 0 {
+                        [190, 235, 255]
+                    } else {
+                        [15, 20, 32]
+                    };
+                    blend_pixel(img, x, py, color, if gy_val % 50 == 0 { 0.50 } else { 0.34 });
+                } else if (x / 3) % 2 == 0 {
+                    blend_pixel(img, x, py, [180, 225, 255], 0.18);
+                }
+            }
+            if is_major {
+                let label = gy_val.to_string();
+                let pill_w = (label.len() as i32) * 12 + 8;
+                let top = (py - 10).clamp(24, (height as i32 - 24).max(24));
+                draw_number_pill(img, &label, 2, top);
+                draw_number_pill(img, &label, (width as i32 - pill_w - 2).max(2), top);
+            }
+        }
+    }
+
+    if let Some(point) = cursor {
+        if let (Some(cx), Some(cy)) = (
+            grid_to_region_pixel(point.x, x0, x1, width),
+            grid_to_region_pixel(point.y, y0, y1, height),
+        ) {
+            let synth = GridPoint {
+                x: (f64::from(cx) / f64::from(width - 1)) * GRID_MAX,
+                y: (f64::from(cy) / f64::from(height - 1)) * GRID_MAX,
+            };
+            draw_cursor_crosshair(img, &synth);
+        }
+    }
+}
+
+fn capture_region_image(
+    x: f64,
+    y: f64,
+    span: f64,
+    cursor: Option<&GridPoint>,
+) -> Result<String, String> {
+    let monitors = Monitor::all().map_err(|error| error.to_string())?;
+    let monitor = monitors
+        .into_iter()
+        .find(|monitor| monitor.is_primary().unwrap_or(false))
+        .ok_or_else(|| "no primary monitor found".to_string())?;
+    let full = DynamicImage::ImageRgba8(monitor.capture_image().map_err(|error| error.to_string())?);
+    let fw = full.width();
+    let fh = full.height();
+    if fw < 4 || fh < 4 {
+        return Err("invalid monitor dimensions".into());
+    }
+
+    let (x0, x1) = region_bounds(x, span);
+    let (y0, y1) = region_bounds(y, span);
+    let px0 = grid_to_image_pixel(x0, fw);
+    let px1 = grid_to_image_pixel(x1, fw).max(px0 + 1);
+    let py0 = grid_to_image_pixel(y0, fh);
+    let py1 = grid_to_image_pixel(y1, fh).max(py0 + 1);
+
+    let crop_w = (px1 - px0 + 1).min(fw - px0);
+    let crop_h = (py1 - py0 + 1).min(fh - py0);
+    let cropped = full.crop_imm(px0, py0, crop_w, crop_h);
+    let target_h = ((f64::from(crop_h) * f64::from(ZOOM_TARGET_WIDTH)) / f64::from(crop_w))
+        .round()
+        .max(1.0) as u32;
+    let resized = cropped.resize_exact(ZOOM_TARGET_WIDTH, target_h, FilterType::Triangle);
+
+    let mut buffer = Cursor::new(Vec::with_capacity(64 * 1024));
+    let mut rgb = resized.to_rgb8();
+    draw_region_overlay(&mut rgb, x0, x1, y0, y1, cursor);
+    let mut encoder = JpegEncoder::new_with_quality(&mut buffer, CAPTURE_JPEG_QUALITY);
+    encoder
+        .encode_image(&rgb)
+        .map_err(|error| error.to_string())?;
+    Ok(STANDARD.encode(buffer.into_inner()))
+}
+
 #[tauri::command]
 pub async fn capture_screen(app: AppHandle) -> Result<ScreenCapture, String> {
     let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
@@ -299,6 +462,35 @@ pub async fn capture_screen(app: AppHandle) -> Result<ScreenCapture, String> {
         }
         let cursor = current_cursor_point();
         let capture_result = capture_primary(cursor.as_ref());
+        if let Some(window) = &overlay {
+            set_overlay_alpha(window, 1.0);
+        }
+        let image_base64 = capture_result?;
+        Ok(ScreenCapture {
+            image_base64,
+            cursor,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn capture_region(
+    app: AppHandle,
+    x: f64,
+    y: f64,
+    span: Option<f64>,
+) -> Result<ScreenCapture, String> {
+    let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
+    let span_val = span.unwrap_or(DEFAULT_ZOOM_SPAN);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(window) = &overlay {
+            set_overlay_alpha(window, 0.0);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let cursor = current_cursor_point();
+        let capture_result = capture_region_image(x, y, span_val, cursor.as_ref());
         if let Some(window) = &overlay {
             set_overlay_alpha(window, 1.0);
         }

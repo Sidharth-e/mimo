@@ -42,6 +42,14 @@ export async function captureScreen(): Promise<ScreenCapture> {
   return screenCaptureSchema.parse(await invoke("capture_screen"));
 }
 
+export async function captureRegion(
+  x: number,
+  y: number,
+  span?: number,
+): Promise<ScreenCapture> {
+  return screenCaptureSchema.parse(await invoke("capture_region", { x, y, span }));
+}
+
 export async function fetchCursorPosition(): Promise<GridPoint | null> {
   return gridPointSchema.nullable().parse(await invoke("cursor_position"));
 }

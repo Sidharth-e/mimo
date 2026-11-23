@@ -28,11 +28,17 @@ export type PendingConfirmation = {
   resolve: (decision: ApprovalDecision) => void;
 };
 
+export type AiCursorState = GridPoint & {
+  clicking: boolean;
+  label?: string;
+};
+
 type AssistantState = {
   open: boolean;
   settingsOpen: boolean;
   bubble: string | null;
   pointer: GridPoint | null;
+  aiCursor: AiCursorState | null;
   cursorMode: CursorMode;
   followMouse: boolean;
   cursorVisible: boolean;
@@ -51,6 +57,7 @@ type AssistantState = {
   toggleOpen: () => void;
   setBubble: (bubble: string | null) => void;
   setPointer: (pointer: GridPoint | null) => void;
+  setAiCursor: (aiCursor: AiCursorState | null) => void;
   pointAt: (point: GridPoint) => void;
   dock: () => void;
   goHome: () => void;
@@ -71,6 +78,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   settingsOpen: false,
   bubble: null,
   pointer: null,
+  aiCursor: null,
   cursorMode: "docked",
   followMouse: false,
   cursorVisible: true,
@@ -106,6 +114,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
       requestedAt: pointer ? Date.now() : state.requestedAt,
       cursorMode: pointer ? "pinned" : state.followMouse ? "following" : "docked",
     })),
+  setAiCursor: (aiCursor) => set({ aiCursor }),
   pointAt: (point) =>
     set({
       pointer: point,
@@ -156,6 +165,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
         open: false,
         settingsOpen: false,
         pointer: null,
+        aiCursor: null,
         talking: false,
         cursorMode: state.followMouse ? "following" : "docked",
         bubble: "Stopped",
@@ -167,6 +177,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
     set((state) => ({
       bubble: null,
       pointer: null,
+      aiCursor: null,
       cursorMode: state.followMouse ? "following" : "docked",
       history: [],
     })),

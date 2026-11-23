@@ -88,6 +88,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             stats::system_stats,
             assistant::capture_screen,
+            assistant::capture_region,
             assistant::cursor_position,
             assistant::perform_action,
             assistant::resume_actions,
@@ -109,9 +110,9 @@ pub fn run() {
                 .get_webview_window(ASSISTANT_LABEL)
                 .expect("the `assistant` window is declared in tauri.conf.json");
 
+            overlay::apply(&assistant);
             fit_to_primary_monitor(&assistant);
             assistant.set_ignore_cursor_events(true)?;
-            overlay::apply(&assistant);
 
             // Games re-assert their own z-order constantly, so topmost has to be refreshed.
             // `overlay::apply` must run on the main thread. Using it instead of

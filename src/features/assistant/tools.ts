@@ -1,10 +1,19 @@
 import { z } from "zod";
-import { captureScreen, performAction, setInteractive, type OverlayAction } from "../../lib/tauri";
+import {
+  captureRegion,
+  captureScreen,
+  performAction,
+  setInteractive,
+  type OverlayAction,
+} from "../../lib/tauri";
 import { useAssistantStore, type ApprovalDecision, type PendingStep } from "./store";
 
 const gridCoord = z.coerce.number().min(0).max(1000);
 
 const pointSchema = z.object({ x: gridCoord, y: gridCoord });
+const zoomSchema = pointSchema.extend({
+  span: z.coerce.number().min(60).max(400).optional(),
+});
 const moveMouseSchema = pointSchema.extend({
   reason: z.string().optional(),
 });
@@ -211,6 +220,38 @@ const tools: ToolDefinition[] = [
     },
   },
   {
+    name: "zoom_screen",
+    description:
+      "Capture a magnified crop around (x, y) with fine 10-unit grid lines and 50-unit labels in the global 0-1000 coordinate space. Use before clicking small targets (close buttons, icons, tabs) or after a missed click.",
+    parameters: {
+      type: "object",
+      properties: {
+        ...pointParams.properties,
+        span: {
+          type: "number",
+          description: "Grid width/height of the crop (60-400, default 160)",
+        },
+      },
+      required: ["x", "y"],
+    },
+    controlsComputer: false,
+    describe: (args) => {
+      const { x, y } = zoomSchema.parse(args);
+      return `Zoom near (${Math.round(x)}, ${Math.round(y)})`;
+    },
+    run: async (args) => {
+      const parsed = zoomSchema.parse(args);
+      const capture = await captureRegion(parsed.x, parsed.y, parsed.span);
+      const cursor = capture.cursor
+        ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
+        : "mouse position unknown";
+      return {
+        result: `zoomed region near (${Math.round(parsed.x)}, ${Math.round(parsed.y)}) attached (coordinates still use the global 0-1000 grid); ${cursor}`,
+        images: [capture.imageBase64],
+      };
+    },
+  },
+  {
     name: "point_at",
     description:
       "Move the visual assistant indicator to a grid position solely to show the user where something is (does NOT click or interact).",
@@ -256,7 +297,9 @@ const tools: ToolDefinition[] = [
     },
     run: async (args, opts) => {
       const parsed = moveMouseSchema.parse(args);
-      useAssistantStore.getState().pointAt({ x: parsed.x, y: parsed.y });
+      const store = useAssistantStore.getState();
+      store.pointAt({ x: parsed.x, y: parsed.y });
+      store.setAiCursor({ x: parsed.x, y: parsed.y, clicking: false, label: parsed.reason });
       return act({ type: "move_mouse", x: parsed.x, y: parsed.y }, opts);
     },
   },
@@ -305,18 +348,29 @@ const tools: ToolDefinition[] = [
     },
     run: async (args, opts) => {
       const parsed = clickSchema.parse(args);
-      useAssistantStore.getState().pointAt({ x: parsed.x, y: parsed.y });
-      return act(
-        {
-          type: "click",
+      const store = useAssistantStore.getState();
+      store.pointAt({ x: parsed.x, y: parsed.y });
+      store.setAiCursor({ x: parsed.x, y: parsed.y, clicking: true, label: parsed.reason });
+      try {
+        return await act(
+          {
+            type: "click",
+            x: parsed.x,
+            y: parsed.y,
+            button: parsed.button,
+            double: parsed.double,
+            clicks: parsed.clicks,
+          },
+          opts,
+        );
+      } finally {
+        useAssistantStore.getState().setAiCursor({
           x: parsed.x,
           y: parsed.y,
-          button: parsed.button,
-          double: parsed.double,
-          clicks: parsed.clicks,
-        },
-        opts,
-      );
+          clicking: false,
+          label: parsed.reason,
+        });
+      }
     },
   },
   {
