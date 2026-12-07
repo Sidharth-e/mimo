@@ -5,7 +5,7 @@
   "frameWidth": 192,
   "frameHeight": 192,
   "columns": 8,
-  "rows": 10,
+  "rows": 11,
   "animations": {
     "idle": {"row": 0, "frames": 5, "loopMs": 1250},
     "runLeft": {"row": 1, "frames": 7, "loopMs": 840},
@@ -16,6 +16,7 @@
     "working": {"row": 6, "frames": 5, "loopMs": 700},
     "thinking": {"row": 7, "frames": 5, "loopMs": 1500},
     "celebrate": {"row": 8, "frames": 7, "loopMs": 1100, "iterations": 1},
-    "sleep": {"row": 9, "frames": 4, "loopMs": 2400}
+    "sleep": {"row": 9, "frames": 4, "loopMs": 2400},
+    "wake": {"row": 10, "frames": 7, "loopMs": 1400, "iterations": 1}
   }
 }

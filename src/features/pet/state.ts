@@ -22,6 +22,11 @@ export type PetInput = {
   celebrating?: boolean;
   /** The user has been away long enough for the pet to nap where it stands. */
   asleep?: boolean;
+  /**
+   * The user just came back to a sleeping pet. It wakes where it is before it gets out of the
+   * way; the caller holds this for the length of the wake animation.
+   */
+  waking?: boolean;
   /** A one-shot that has already played and must not replay. */
   suppress?: string | null;
 };
@@ -34,6 +39,9 @@ export function resolvePetAnimation(input: PetInput): PetChoice {
   if (input.activity === "acting") return { name: "working", oneShot: false };
   if (input.activity === "thinking") return { name: "thinking", oneShot: false };
   if (input.hasPending) return { name: "waiting", oneShot: false };
+  // Not a one-shot: the caller's timer, not `suppress`, ends it, and the row rests on its last,
+  // awake frame if the timer outlasts it.
+  if (input.waking) return { name: "wake", oneShot: false };
   if (input.celebrating) return { name: "celebrate", oneShot: true };
   if (input.talking && spent !== "greet") return { name: "greet", oneShot: true };
   if (input.activity === "error" && spent !== "slump") return { name: "slump", oneShot: true };

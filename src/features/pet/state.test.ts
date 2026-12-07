@@ -156,6 +156,12 @@ describe("one-shots fall through once they have played", () => {
     expect(resolvePetAnimation({ ...calm, asleep: true })).toEqual({ name: "sleep", oneShot: false });
   });
 
+  it("wakes before anything idle-ish, but not over a confirmation", () => {
+    expect(resolvePetAnimation({ ...calm, waking: true })).toEqual({ name: "wake", oneShot: false });
+    expect(resolvePetAnimation({ ...calm, waking: true, talking: true }).name).toBe("wake");
+    expect(resolvePetAnimation({ ...calm, waking: true, hasPending: true }).name).toBe("waiting");
+  });
+
   it("finishes a flight before it sleeps", () => {
     expect(resolvePetAnimation({ ...calm, asleep: true, travelling: true }).name).toBe("run");
   });

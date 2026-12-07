@@ -13,7 +13,7 @@ Mimo is a small flying sea-spirit creature, generated as pixel art with
 
 ## Sheet layout
 
-- 8 columns × 10 rows of 192 × 192 cells (1536 × 1920). Each 96 px source frame
+- 8 columns × 11 rows of 192 × 192 cells (1536 × 2112). Each 96 px source frame
   is upscaled 2× with nearest-neighbour, so at `PET_SCALE` 0.5 the pet draws one
   art pixel per CSS pixel; `image-rendering: pixelated` keeps it crisp.
 - **Every row faces left.** The app mirrors the sprite to face right; a row drawn

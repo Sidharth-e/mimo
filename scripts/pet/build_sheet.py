@@ -39,6 +39,8 @@ ANIMATIONS = {
     "celebrate": ("celebrate", [0, 1, 2, 3, 4, 5, 6], 1100, 1),
     # Frames 0-1 are still falling asleep; the loop is the eyes-closed breathing.
     "sleep": ("sleep", [2, 3, 4, 5], 2400, None),
+    # Generated from sleep/5.png pinned to end on the base frame; must fit inside WAKE_HOLD_MS.
+    "wake": ("wake", [0, 1, 2, 3, 4, 5, 6], 1400, 1),
 }
 
 

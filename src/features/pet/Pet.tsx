@@ -18,6 +18,7 @@ import {
   legDurationMs,
   resolvePresence,
   SLEEP_AFTER_S,
+  WAKE_HOLD_MS,
   type Presence,
   type PresenceInput,
 } from "./presence";
@@ -200,7 +201,38 @@ export function Pet() {
     explicitRequestMsAgo: requestedAt === null ? null : Date.now() - requestedAt,
   };
 
-  const presence = resolvePresence(presenceInput);
+  const policyPresence = resolvePresence(presenceInput);
+
+  // Away long enough, a roaming pet stops drawing new targets and naps where it is (see `wander`).
+  const asleep =
+    policyPresence === "roaming" && idleSeconds !== null && idleSeconds >= SLEEP_AFTER_S;
+
+  // Waking. The input that ends a nap is the same input that sends the pet aside, so on its own the
+  // pet would leave the instant the user moved and nobody would ever see it asleep. For
+  // `WAKE_HOLD_MS` after a nap ends that way the pet is held where it slept — `halted`, which is
+  // exactly "visible, and keep the target it already had" — and plays `wake`; then the away rule
+  // has it. The edge is detected during the render, like `useLegs`' leg, so the policy's `aside`
+  // never reaches the visibility machine even for one commit: one commit is enough to start the
+  // exit run, and the hold would then turn the pet around mid-flight.
+  const [wasAsleep, setWasAsleep] = useState(false);
+  const [wakeHeld, setWakeHeld] = useState(false);
+  let woke = wakeHeld;
+  if (asleep !== wasAsleep) {
+    setWasAsleep(asleep);
+    if (wasAsleep && policyPresence === "aside") {
+      setWakeHeld(true);
+      woke = true;
+    }
+  }
+  useEffect(() => {
+    if (!wakeHeld) return;
+    const id = window.setTimeout(() => setWakeHeld(false), WAKE_HOLD_MS);
+    return () => window.clearTimeout(id);
+  }, [wakeHeld]);
+  // Only ever overrides `aside`: anything else the policy says once the user is back — a run
+  // starting, a summon, the latch — outranks a pet rubbing its eyes.
+  const waking = woke && policyPresence === "aside";
+  const presence: Presence = waking ? "halted" : policyPresence;
 
   // §4.4's cancel rule, read off the same input object — `Presence` alone cannot answer it, since
   // `parked` is four different rows of §4's table and only two of them stop the pet where it
@@ -216,10 +248,8 @@ export function Pet() {
   //   pet instead of walking it home.
   const freezesLeg = freezesLegOnLeave(presenceInput);
 
-  // Away long enough, a roaming pet stops drawing new targets and naps where it is. With no
-  // drawn target `resolveLegTarget` falls back to the target already armed, so no leg starts and
-  // a leg in flight finishes first. Any input drops presence to `aside`, which wakes it.
-  const asleep = presence === "roaming" && idleSeconds !== null && idleSeconds >= SLEEP_AFTER_S;
+  // A napping pet draws no new targets. With no drawn target `resolveLegTarget` falls back to the
+  // target already armed, so no leg starts and a leg in flight finishes first.
   const wander = useWander(presence === "roaming" && !asleep, { halfWidthPx: PET_WIDTH / 2 });
 
   // §4.3's "the target it already had", kept beside the previous presence whose transition it is
@@ -356,6 +386,7 @@ export function Pet() {
     travelling: legs.travelling,
     celebrating,
     asleep,
+    waking,
     suppress: spent,
   });
 
