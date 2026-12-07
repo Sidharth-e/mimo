@@ -13,9 +13,10 @@ import {
   needsPlanner,
   normalizeUrlForDedup,
   openPlanSteps,
-  parsePlannerReply,
-  MAX_PLAN_STEPS,
+  completeAllSteps,
+  replaceOpenSteps,
 } from "./harness";
+import { adviseRecovery, composeFinalReply, planGoal, ROLE_MODELS, verifyGoal } from "./roles";
 import { useAssistantStore, type ChatMessage } from "./store";
 import {
   describeToolCall,
@@ -45,16 +46,7 @@ export type RunJournal = {
   recoveryCycles: number;
 };
 
-const PLANNER_TIMEOUT_MS = 25_000;
 const MAX_SIGNATURE_HISTORY = 12;
-
-const PLANNER_PROMPT = [
-  "You are the planner for mimo, an agent that operates the user's computer with mouse, keyboard, apps and URLs.",
-  `Break the user's goal into 2-${MAX_PLAN_STEPS} short, concrete, verifiable steps, in order. Each step is one visible outcome (e.g. "Safari shows the Tauri releases page"), not a mouse movement.`,
-  "Prefer direct routes: open_url for websites, open_app for apps, keyboard shortcuts over menus.",
-  "Use the screenshot to skip steps that are already done.",
-  'Reply with JSON only: {"steps": ["...", "..."]}',
-].join(" ");
 
 const SYSTEM_PROMPT = [
   "You are mimo, a fast, resilient AI agent living as an overlay on the user's screen, built for long multi-step workflows. You can see the screen, move and click the mouse, type, paste, press shortcuts, scroll, drag, open apps and URLs, read the clipboard, and track a plan.",
@@ -72,8 +64,6 @@ const SYSTEM_PROMPT = [
 ].join(" ");
 
 let activeAbortController: AbortController | null = null;
-// Fixed on purpose: the agent needs a vision + tool-calling model and its prompts are tuned for this one.
-const MODEL = "minimax-m3.1-flash:cloud";
 
 const modelsWithoutThinkParam = new Set<string>();
 
@@ -333,50 +323,6 @@ export function callSignature(
   );
 }
 
-/**
- * roso's planner stage: one tool-less round-trip that turns the goal into a short checklist.
- * Any failure (timeout, bad JSON, network) falls back to no plan; it is never fatal.
- */
-async function planGoal(
-  model: string,
-  prompt: string,
-  capture: ScreenCapture | null,
-  signal: AbortSignal,
-): Promise<string[]> {
-  const timeout = new AbortController();
-  const onAbort = () => timeout.abort();
-  signal.addEventListener("abort", onAbort, { once: true });
-  const timer = window.setTimeout(() => timeout.abort(), PLANNER_TIMEOUT_MS);
-  try {
-    const payload: Record<string, unknown> = {
-      model,
-      messages: [
-        { role: "system", content: PLANNER_PROMPT },
-        {
-          role: "user",
-          content: `Goal: ${prompt}`,
-          ...(capture ? { images: [capture.imageBase64] } : {}),
-        },
-      ],
-      stream: false,
-      format: "json",
-      keep_alive: "15m",
-      options: { temperature: 0.1 },
-    };
-    if (!modelsWithoutThinkParam.has(model)) {
-      payload.think = false;
-    }
-    const { data } = await ollamaClient.post("/api/chat", payload, { signal: timeout.signal });
-    const reply = ollamaChatResponseSchema.parse(data).message;
-    return parsePlannerReply(reply.content);
-  } catch {
-    return [];
-  } finally {
-    window.clearTimeout(timer);
-    signal.removeEventListener("abort", onAbort);
-  }
-}
-
 function buildSystemMessage(): ChatMessage {
   const planText = formatPlanForActor(useAssistantStore.getState().plan);
   return { role: "system", content: planText ? `${SYSTEM_PROMPT}\n\n${planText}` : SYSTEM_PROMPT };
@@ -400,7 +346,7 @@ export async function askAssistant(prompt: string): Promise<string> {
   }
 
   const store = useAssistantStore.getState();
-  const model = MODEL;
+  const model = ROLE_MODELS.actor;
   store.beginRun();
   // Bring the agent's own cursor up where the user's mouse is, so the first move glides from
   // there and the user sees who is in control from the start.
@@ -410,7 +356,7 @@ export async function askAssistant(prompt: string): Promise<string> {
   if (needsPlanner(prompt)) {
     store.setPhase("planning");
     store.setBubble("Planning…");
-    const steps = await planGoal(model, prompt, initialCapture, controller.signal);
+    const steps = await planGoal(prompt, initialCapture, controller.signal);
     if (controller.signal.aborted) {
       return "Stopped";
     }
@@ -470,12 +416,31 @@ export async function askAssistant(prompt: string): Promise<string> {
     if (controller.signal.aborted) {
       return false;
     }
+    // roso's recovery stage: a stronger vision model diagnoses the stall and rewrites the rest of
+    // the plan, so the actor restarts from a new route rather than the one that kept failing.
+    const advice = await adviseRecovery({
+      goal: prompt,
+      plan: useAssistantStore.getState().plan,
+      reason,
+      recentActions: journal.recentActions,
+      recentErrors: journal.recentErrors,
+      capture: freshCapture,
+      signal: controller.signal,
+    });
+    if (controller.signal.aborted) {
+      return false;
+    }
+    if (advice?.steps.length) {
+      const store = useAssistantStore.getState();
+      store.setPlan(replaceOpenSteps(store.plan, advice.steps));
+    }
+    systemMessage = buildSystemMessage();
     const recap = buildProgressRecap(journal, Date.now() - startedAt);
     messages = buildRecoveryCheckpoint({
       systemMessage,
       goalPrompt: prompt,
       recap,
-      reason,
+      reason: advice?.diagnosis ? `${reason}; diagnosis: ${advice.diagnosis}` : reason,
       capture: freshCapture,
     });
     anchorUserIndex = 1;
@@ -537,29 +502,61 @@ export async function askAssistant(prompt: string): Promise<string> {
       });
 
       if (!reply.tool_calls?.length) {
-        const gate = doneGate({
-          plan: useAssistantStore.getState().plan,
-          actedOnComputer,
-          alreadyRejected: doneRejected,
-        });
-        if (gate === "reject") {
-          doneRejected = true;
-          const plan = useAssistantStore.getState().plan;
-          const open = openPlanSteps(plan).map((i) => `${i + 1}. ${plan[i].title}`);
+        const claim = reply.content.trim();
+        if (actedOnComputer && !doneRejected) {
+          // roso's judge stage: a separate vision model checks the screen before the run may end.
+          // Without a verdict (model down, no capture) the plan-based gate decides instead.
           useAssistantStore.getState().setPhase("verifying");
           useAssistantStore.getState().setBubble("Verifying the result…");
           const fresh = await captureScreen().catch(() => null);
-          messages.push({
-            role: "user",
-            content: [
-              `Before finishing, verify on this fresh screenshot. These plan steps are not marked complete: ${open.join("; ")}.`,
-              "If they are done, call complete_step for each and then answer. If not, keep working on them.",
-            ].join(" "),
-            ...(fresh ? { images: [fresh.imageBase64] } : {}),
+          const verdict = await verifyGoal({
+            goal: prompt,
+            plan: useAssistantStore.getState().plan,
+            claim,
+            capture: fresh,
+            signal: controller.signal,
           });
-          continue;
+          if (controller.signal.aborted) {
+            return "Stopped";
+          }
+          const plan = useAssistantStore.getState().plan;
+          const rejected = verdict
+            ? !verdict.achieved
+            : doneGate({ plan, actedOnComputer, alreadyRejected: false }) === "reject";
+          if (rejected) {
+            doneRejected = true;
+            const open = openPlanSteps(plan).map((i) => `${i + 1}. ${plan[i].title}`);
+            const why = verdict?.missing
+              ? `The verifier says the goal is not achieved yet: ${verdict.missing}.`
+              : `These plan steps are not marked complete: ${open.join("; ")}.`;
+            messages.push({
+              role: "user",
+              content: `${why} Check this fresh screenshot and keep working; call complete_step for steps that are done, then answer.`,
+              ...(fresh ? { images: [fresh.imageBase64] } : {}),
+            });
+            continue;
+          }
+          if (verdict?.achieved) {
+            useAssistantStore.getState().setPlan(completeAllSteps(plan));
+          }
         }
-        const text = reply.content.trim() || "Done.";
+
+        let text = claim || "Done.";
+        if (actedOnComputer) {
+          // roso's generator stage: a prose model turns the actor's terse summary into the reply.
+          useAssistantStore.getState().setPhase("reporting");
+          const composed = await composeFinalReply({
+            goal: prompt,
+            outcome: doneRejected ? "finished after one verification retry" : "completed",
+            actorSummary: text,
+            recentActions: journal.recentActions,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) {
+            return "Stopped";
+          }
+          text = composed ?? text;
+        }
         store.setHistory([
           ...store.history,
           { role: "user", content: prompt },

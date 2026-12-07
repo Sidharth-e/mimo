@@ -43,7 +43,14 @@ export type AiCursorState = GridPoint & {
 };
 
 /** Where the agent is in roso's classify → plan → act → verify → report loop. */
-export type AgentPhase = "idle" | "planning" | "acting" | "thinking" | "verifying" | "recovering";
+export type AgentPhase =
+  | "idle"
+  | "planning"
+  | "acting"
+  | "thinking"
+  | "verifying"
+  | "recovering"
+  | "reporting";
 
 type AssistantState = {
   open: boolean;

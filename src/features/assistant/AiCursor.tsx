@@ -26,6 +26,7 @@ const PHASE_LABEL: Partial<Record<AgentPhase, string>> = {
   thinking: "Thinking",
   verifying: "Verifying",
   recovering: "Recovering",
+  reporting: "Wrapping up",
 };
 
 function toPx(x: number, y: number): Point {

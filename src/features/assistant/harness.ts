@@ -322,3 +322,72 @@ export function sidelineSide(target: GridPoint | null, current: Side): Side {
   const inCorner = Math.abs(target.x - corner.x) < CORNER_ZONE.dx && target.y > CORNER_ZONE.minY;
   return inCorner ? (current === "right" ? "left" : "right") : current;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Role replies — the judge, recovery and generator models answer in JSON (roso's role prompts).
+// ---------------------------------------------------------------------------------------------
+
+function extractJsonObject(content: string): Record<string, unknown> | null {
+  const match = content.match(/\{[\s\S]*\}/);
+  if (!match) return null;
+  try {
+    const parsed: unknown = JSON.parse(match[0]);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export type JudgeVerdict = { achieved: boolean; missing: string };
+
+/** The judge's `{"achieved": bool, "missing": "..."}`; `null` when it is not a usable verdict. */
+export function parseJudgeReply(content: string): JudgeVerdict | null {
+  const json = extractJsonObject(content);
+  if (!json) return null;
+  const raw = json.achieved ?? json.done ?? json.success;
+  const achieved =
+    typeof raw === "boolean" ? raw : typeof raw === "string" ? /^(true|yes)$/i.test(raw.trim()) : null;
+  if (achieved === null) return null;
+  const missing = typeof json.missing === "string" ? json.missing.trim().slice(0, 300) : "";
+  return { achieved, missing };
+}
+
+export type RecoveryAdvice = { diagnosis: string; steps: string[] };
+
+/** The recovery model's `{"diagnosis": "...", "steps": [...]}`; `null` when it says nothing usable. */
+export function parseRecoveryReply(content: string): RecoveryAdvice | null {
+  const json = extractJsonObject(content);
+  if (!json) return null;
+  const diagnosis = typeof json.diagnosis === "string" ? json.diagnosis.trim().slice(0, 300) : "";
+  const steps = Array.isArray(json.steps)
+    ? json.steps.filter((s): s is string => typeof s === "string" && s.trim().length > 0).slice(0, 4)
+    : [];
+  return diagnosis || steps.length ? { diagnosis, steps } : null;
+}
+
+/** The generator's `{"response": "..."}`, or `null`. */
+export function parseGeneratorReply(content: string): string | null {
+  const json = extractJsonObject(content);
+  const text = json && typeof json.response === "string" ? json.response.trim() : "";
+  return text ? text.slice(0, 600) : null;
+}
+
+/**
+ * Splices a recovery plan in (roso's `splice_recovery`): finished steps stay as the record of
+ * progress, every unfinished step is replaced by the recovery model's route, the first one active.
+ */
+export function replaceOpenSteps(plan: PlanStep[], titles: string[]): PlanStep[] {
+  const fresh = createPlan(titles);
+  if (fresh.length === 0) return plan;
+  const closed = plan.filter((step) => step.status === "done" || step.status === "skipped");
+  return [...closed.slice(-4), ...fresh];
+}
+
+/** Marks every unfinished step done, once the judge has confirmed the goal on screen. */
+export function completeAllSteps(plan: PlanStep[]): PlanStep[] {
+  return plan.map((step) =>
+    step.status === "pending" || step.status === "active" ? { ...step, status: "done" } : step,
+  );
+}

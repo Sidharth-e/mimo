@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { formatElapsed } from "./agent";
+import { ROLE_MODELS, type AgentRole } from "./roles";
 import { useAssistantStore, type AgentPhase } from "./store";
 
 // roso's HUD panel, condensed: the live phase, step count, elapsed time and the plan checklist,
@@ -8,14 +9,20 @@ import { useAssistantStore, type AgentPhase } from "./store";
 
 const LINGER_MS = 5000;
 
-const PHASE_COPY: Record<AgentPhase, { label: string; tone: string }> = {
-  idle: { label: "Done", tone: "var(--success)" },
-  planning: { label: "Planning", tone: "var(--tertiary)" },
-  thinking: { label: "Thinking", tone: "var(--primary)" },
-  acting: { label: "Acting", tone: "var(--primary)" },
-  verifying: { label: "Verifying", tone: "var(--info)" },
-  recovering: { label: "Recovering", tone: "var(--warning)" },
+// Which agent (and so which model) owns each phase — shown so the user can see the hand-offs.
+const PHASE_COPY: Record<AgentPhase, { label: string; tone: string; role: AgentRole | null }> = {
+  idle: { label: "Done", tone: "var(--success)", role: null },
+  planning: { label: "Planning", tone: "var(--tertiary)", role: "planner" },
+  thinking: { label: "Thinking", tone: "var(--primary)", role: "actor" },
+  acting: { label: "Acting", tone: "var(--primary)", role: "actor" },
+  verifying: { label: "Verifying", tone: "var(--info)", role: "judge" },
+  recovering: { label: "Recovering", tone: "var(--warning)", role: "recovery" },
+  reporting: { label: "Wrapping up", tone: "var(--tertiary)", role: "generator" },
 };
+
+function shortModel(model: string): string {
+  return model.replace(/:cloud$|-cloud$/, "");
+}
 
 export function AgentPanel() {
   const phase = useAssistantStore((s) => s.phase);
@@ -63,6 +70,14 @@ export function AgentPanel() {
           <span className="relative inline-flex size-2.5 rounded-full bg-(--panel-tone)" />
         </span>
         <span className="text-xs font-semibold text-foreground">{copy.label}</span>
+        {copy.role ? (
+          <span
+            title={`${copy.role} agent`}
+            className="num truncate rounded-md bg-secondary px-1.5 py-px text-[9px] text-muted"
+          >
+            {copy.role} · {shortModel(ROLE_MODELS[copy.role])}
+          </span>
+        ) : null}
         <span className="num ml-auto text-[10px] text-muted">
           {stepCount} steps · {elapsed}
         </span>

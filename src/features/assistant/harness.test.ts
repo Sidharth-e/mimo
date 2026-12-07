@@ -13,6 +13,11 @@ import {
   openPlanSteps,
   parsePlannerReply,
   sidelineSide,
+  parseJudgeReply,
+  parseRecoveryReply,
+  parseGeneratorReply,
+  replaceOpenSteps,
+  completeAllSteps,
 } from "./harness";
 
 const call = (name: string, args: Record<string, unknown> = {}) => ({ function: { name, arguments: args } });
@@ -124,5 +129,42 @@ describe("glidePath", () => {
     expect(path.durationMs).toBeGreaterThanOrEqual(220);
     expect(path.durationMs).toBeLessThanOrEqual(480);
     expect(glidePath({ x: 0, y: 0 }, { x: 3, y: 3 }).durationMs).toBe(0);
+  });
+});
+
+describe("role replies", () => {
+  it("parses judge verdicts and rejects unusable ones", () => {
+    expect(parseJudgeReply('{"achieved": false, "missing": "note not saved"}')).toEqual({
+      achieved: false,
+      missing: "note not saved",
+    });
+    expect(parseJudgeReply('ok {"achieved": "yes"}')).toEqual({ achieved: true, missing: "" });
+    expect(parseJudgeReply('{"verdict": 1}')).toBeNull();
+    expect(parseJudgeReply("no json")).toBeNull();
+  });
+
+  it("parses recovery advice", () => {
+    expect(parseRecoveryReply('{"diagnosis": "dialog open", "steps": ["Press Escape", 3, "Retry"]}')).toEqual({
+      diagnosis: "dialog open",
+      steps: ["Press Escape", "Retry"],
+    });
+    expect(parseRecoveryReply('{"steps": []}')).toBeNull();
+  });
+
+  it("parses the generator reply", () => {
+    expect(parseGeneratorReply('{"response": " Saved it to Notes. "}')).toBe("Saved it to Notes.");
+    expect(parseGeneratorReply('{"response": ""}')).toBeNull();
+  });
+
+  it("splices a recovery route over the unfinished steps", () => {
+    const plan = completePlanStep(createPlan(["A", "B", "C"]), 0, "done");
+    const next = replaceOpenSteps(plan, ["Escape the dialog", "Retry B"]);
+    expect(next.map((s) => [s.title, s.status])).toEqual([
+      ["A", "done"],
+      ["Escape the dialog", "active"],
+      ["Retry B", "pending"],
+    ]);
+    expect(replaceOpenSteps(plan, [])).toBe(plan);
+    expect(completeAllSteps(next).every((s) => s.status === "done")).toBe(true);
   });
 });
