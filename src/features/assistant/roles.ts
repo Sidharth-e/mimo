@@ -24,9 +24,9 @@ export const ROLE_MODELS: Record<AgentRole, string> = {
   /** Checks the screenshot when the actor claims the goal is done: vision, cheap. */
   judge: "gemma4:31b-cloud",
   /** Diagnoses a stuck run and rewrites the remaining plan: strong vision. */
-  recovery: "qwen3-vl:235b-cloud",
+  recovery: "deepseek-v4.1-flash:cloud",
   /** Writes the user-facing final reply: good prose. */
-  generator: "kimi-k3.1-pro:cloud",
+  generator: "gemma4:31b-cloud",
 };
 
 const ROLE_TIMEOUT_MS: Record<Exclude<AgentRole, "actor">, number> = {
