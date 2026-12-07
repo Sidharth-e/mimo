@@ -42,11 +42,19 @@ export function AssistantBar() {
     mutate(text);
   };
 
+  const canSend = !isPending && prompt.trim().length > 0;
+
   return (
     <form
       onSubmit={submit}
-      className="surface fixed bottom-16 left-1/2 flex w-[560px] max-w-[90vw] -translate-x-1/2 items-center gap-2 p-2"
+      className="surface assistant-bar fixed bottom-16 left-1/2 flex w-[560px] max-w-[90vw] -translate-x-1/2 items-center gap-1.5 rounded-full py-1.5 pr-1.5 pl-4"
     >
+      <svg viewBox="0 0 20 20" className="size-4 shrink-0 text-primary" aria-hidden="true">
+        <path
+          d="M10 2.5l1.6 4.4a2 2 0 0 0 1.2 1.2l4.4 1.6-4.4 1.6a2 2 0 0 0-1.2 1.2L10 17l-1.6-4.5a2 2 0 0 0-1.2-1.2L2.8 9.7l4.4-1.6a2 2 0 0 0 1.2-1.2z"
+          fill="currentColor"
+        />
+      </svg>
       <label htmlFor="assistant-prompt" className="sr-only">
         Ask mimo
       </label>
@@ -56,20 +64,40 @@ export function AssistantBar() {
         value={prompt}
         maxLength={MAX_PROMPT_CHARS}
         onChange={(event) => setPrompt(event.target.value)}
-        placeholder="Ask mimo anything about your screen…"
+        placeholder="Ask mimo to do something on your screen"
         autoComplete="off"
-        className="field"
+        spellCheck={false}
+        className="min-w-0 flex-1 bg-transparent px-1.5 py-2 text-[15px] text-foreground outline-none placeholder:text-muted"
+        style={{ userSelect: "text", WebkitUserSelect: "text" }}
       />
       <button
         type="button"
-        className="btn-secondary"
+        className="inline-flex size-9 shrink-0 items-center justify-center rounded-full text-muted transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
         aria-label="Settings"
+        title="Settings"
         onClick={() => setSettingsOpen(true)}
       >
-        ⚙
+        <svg viewBox="0 0 20 20" className="size-[18px]" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+          <circle cx="10" cy="10" r="2.6" />
+          <path d="M10 2.2v2M10 15.8v2M2.2 10h2M15.8 10h2M4.5 4.5l1.4 1.4M14.1 14.1l1.4 1.4M4.5 15.5l1.4-1.4M14.1 5.9l1.4-1.4" strokeLinecap="round" />
+        </svg>
       </button>
-      <button type="submit" className="btn-primary" disabled={isPending || !prompt.trim()}>
-        Ask
+      <button
+        type="submit"
+        aria-label="Send"
+        title="Send (Return)"
+        disabled={!canSend}
+        className="inline-flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground transition-[opacity,transform] hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary active:scale-95 disabled:bg-secondary disabled:text-muted"
+      >
+        {isPending ? (
+          <svg viewBox="0 0 16 16" className="agent-spin size-4" aria-hidden="true">
+            <path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+          </svg>
+        ) : (
+          <svg viewBox="0 0 16 16" className="size-4" aria-hidden="true">
+            <path d="M8 13V3.5M3.8 7.5L8 3.3l4.2 4.2" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        )}
       </button>
     </form>
   );

@@ -51,8 +51,9 @@ const BUBBLE_TTL_MS = 20_000;
 // changes place.
 const BUBBLE_GAP_PX = 8;
 
-// `animate-bounce` lifts the bubble by a quarter of its own height — `translateY(-25%)` in the
-// shipped keyframes, held at 0% and 100% — and a transform is not part of the layout the fit test
+// The talking bob (`.bubble-talking` in globals.css) lifts the bubble by 3px. It used to be
+// `animate-bounce`, which lifts by a quarter of the box's own height, and the allowance below is
+// still sized for that: it is an upper bound, so the smaller bob only leaves margin. A transform is not part of the layout the fit test
 // below measures. A message placed with exactly the room above the pet's head to spare would
 // therefore spend the three seconds it is talking with its first quarter above the window's top
 // edge: five lines of a 400px box, silently. The lift counts as height as far as that edge is
@@ -95,6 +96,11 @@ const PET_ANCHOR: React.CSSProperties = {
 // bubble slides from the window's bottom centre up over the pet, over up to `MAX_LEG_MS`, which is
 // exactly the crossing `riding` below exists to prevent. Hence one object, consumed twice, so that
 // no later edit can set the duration without the property list.
+// Where the tail meets the bubble's bottom edge: under the pet (`--x`) less the bubble's own clamped
+// `left`, held 18px inside either rounded corner. `100vw` rather than `100%` because the custom
+// property resolves on the tail, whose `%` would be the bubble's width, not the window's.
+const TAIL_X = "clamp(18px, calc(var(--x) - clamp(8px, calc(var(--x) - 130px), calc(100vw - 268px))), 242px)";
+
 const RIDE = {
   className: "transition-[bottom,left] ease-out",
   transitionDuration: "var(--leg-ms)",
@@ -215,7 +221,7 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
 
   if (!bubble) return null;
 
-  const bounceClass = talking ? "animate-bounce" : "";
+  const talkClass = talking ? "bubble-talking" : "";
   // `absolute`, not `fixed`: the bubble is a child of the pet's wrapper, which is `fixed inset-0`,
   // so the two boxes are the same and the smaller claim is the true one. The two branches are the
   // bare window position (today's non-pinned one, which needs no transition — it does not move) and
@@ -224,17 +230,20 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
   // anchors takes the duration away with the property list and is a genuine cut.
   const ride = riding ? RIDE : null;
   const placement = above ? ride?.className ?? "" : "bottom-28 left-1/2 -translate-x-1/2";
-  const style = above ? { ...PET_ANCHOR, transitionDuration: ride?.transitionDuration } : undefined;
+  const style = above
+    ? ({ ...PET_ANCHOR, transitionDuration: ride?.transitionDuration, "--tail-x": TAIL_X } as React.CSSProperties)
+    : undefined;
 
   return (
     <div
       ref={bubbleRef}
+      key={bubble}
       role="status"
       aria-live="polite"
-      className={`surface group pointer-events-auto absolute w-[260px] py-2.5 pr-8 pl-4 text-sm leading-snug ${placement} ${bounceClass}`}
+      className={`surface bubble group pointer-events-auto absolute w-[260px] rounded-[18px] py-2.5 pr-9 pl-3.5 ${placement} ${talkClass}`}
       style={style}
     >
-      <p className="m-0">{bubble}</p>
+      <p className="m-0 text-[13px] leading-[1.45] text-pretty text-foreground">{bubble}</p>
       <button
         type="button"
         aria-label="Dismiss"
@@ -242,12 +251,20 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
           setBubble(null);
           claimHitTesting("bubble", false);
         }}
-        className="absolute top-1.5 right-1.5 inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+        className="absolute top-2 right-2 inline-flex size-5 items-center justify-center rounded-full text-muted opacity-60 transition hover:bg-secondary hover:text-foreground hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary"
       >
-        <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
-          <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        <svg viewBox="0 0 16 16" className="size-3" aria-hidden="true">
+          <path d="M4.5 4.5l7 7M11.5 4.5l-7 7" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
         </svg>
       </button>
+      {/* How long the message has left before it clears itself. */}
+      <span aria-hidden="true" className="absolute right-4 bottom-0 left-4 h-px overflow-hidden">
+        <span
+          className="bubble-ttl block h-full bg-[color-mix(in_srgb,var(--primary)_55%,transparent)]"
+          style={{ animationDuration: `${BUBBLE_TTL_MS}ms` }}
+        />
+      </span>
+      {above ? <span aria-hidden="true" className="bubble-tail" /> : null}
     </div>
   );
 }
