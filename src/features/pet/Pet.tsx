@@ -5,7 +5,6 @@ import type { GridPoint } from "../../lib/schemas";
 import { SpeechBubble } from "../assistant/SpeechBubble";
 import { HOME_POINT, useAssistantStore, type CursorMode } from "../assistant/store";
 import { useCursorPosition } from "../assistant/useAssistant";
-import { Hud } from "../hud/Hud";
 import { aggregateTone, type Tone } from "../hud/tone";
 import { useSystemStats } from "../hud/useSystemStats";
 import { PetSprite, usePetStylesheet } from "./PetSprite";
@@ -17,8 +16,6 @@ import {
   exitSide,
   freezesLegOnLeave,
   legDurationMs,
-  PANEL_FLIP_X,
-  resolvePanelSide,
   resolvePresence,
   type Presence,
   type PresenceInput,
@@ -33,7 +30,7 @@ import { useWander } from "./useWander";
 const pet = parsePetManifest(petJson);
 
 // The rig's clamp below needs the pet's rendered box in CSS pixels, not its grid position:
-// 144 × 156 for the bundled sheet at `PET_SCALE` 0.75.
+// 96 × 104 for the bundled sheet at `PET_SCALE` 0.5.
 const PET_WIDTH = pet.frameWidth * PET_SCALE;
 const PET_HEIGHT = pet.frameHeight * PET_SCALE;
 
@@ -113,6 +110,7 @@ export function Pet() {
   const pending = useAssistantStore((s) => s.pending);
   const talking = useAssistantStore((s) => s.talking);
   const requestedAt = useAssistantStore((s) => s.requestedAt);
+  const agentPhase = useAssistantStore((s) => s.phase);
 
   const reducedMotion = usePrefersReducedMotion();
   const mode = reducedMotion ? "docked" : cursorMode;
@@ -167,7 +165,11 @@ export function Pet() {
   // separate rungs there, with separate one-shots — so the condition is named once here and
   // presence reads it, rather than a second copy of it growing beside the ladder's call.
   const hasPending = pending !== null;
-  const busy = activity !== "idle" || hasPending || talking;
+  const bubble = useAssistantStore((s) => s.bubble);
+  // A live run or an unread message holds the pet on screen. Without the run term the pet left
+  // during planning (activity is still idle then) and the away rule ran it off while the user was
+  // typing; without the bubble term it left as soon as the answer arrived.
+  const busy = activity !== "idle" || hasPending || talking || agentPhase !== "idle" || bubble !== null;
 
   // Task 1's policy, called for the first time: this one value decides where the pet is sent and
   // whether it roams at all, the way `choice` below decides what it plays. The store's stamp is an
@@ -468,54 +470,6 @@ export function Pet() {
   // comment carries the measurements and the one row the convention does not fit.
   const sprite = resolveSprite(choice.name, legs.facesLeft);
 
-  // The panel travels with the pet, so it is only shown where the pet *rests*: in
-  // `following` and `pinned` the pet sits under the pointer, and a panel glued there would
-  // cover the very thing the user is pointing at. `mode` rather than `cursorMode`: a
-  // reduced-motion user is pinned to `docked`, and reading `cursorMode` would take their
-  // panel away permanently.
-  //
-  // **`cursorVisible` is the other half, and it belongs to the latch alone** (spec §8.1). The two
-  // absences mean different things: `hidden` is "get off my screen" and takes the panel with it,
-  // exactly as today, when the latch unmounted the whole rig; `aside` is "don't distract me, but
-  // keep my stats", and the panel steps off the pet to the window's corner below rather than
-  // leaving. `aside` is the *active* user's row, so without that split the stats readout is gone
-  // for the whole of any working session — which is the one thing the app exists to show.
-  const panelVisible = mode === "docked" && cursorVisible;
-
-  // Where the panel *is* follows §8.1's switch: the moment the visibility phase leaves `in`, not
-  // at the end of the exit leg — so no panel is ever carried out of the window, and the entrance
-  // comes back in with the panel already parked at the corner instead of sliding in behind the
-  // pet. `phase` rather than `presence` because `leaving`/`arriving` are the two phases in which
-  // the pet is on its way to or from the edge while presence is already what it will be when it
-  // arrives; `out` is covered by the same test and reaches here only as `aside`, since the latch
-  // has already taken the panel away (`cursorVisible` false above).
-  const panelAtWindow = phase !== "in";
-
-  // Heuristic, not a computed fit: the rig's right edge sits 72px past the anchor and the
-  // panel needs `w-[240px]` plus `ml-3`'s 12px, so its right edge lands at `0.6W + 324px`
-  // and fits while the window is at least 810px wide. That is the *right* branch's
-  // condition; the left branch is looser (it needs `W ≥ 540`), so 810 covers both. The
-  // width in question is the primary monitor's, since `fit_to_primary_monitor` sizes the
-  // window to the display and `tauri.conf.json` marks it `resizable: false`.
-  // **The side is decided at rest and held through a leg** (spec §8): the rendered position is not
-  // readable in TS while CSS owns the interpolation, so the implementable form of "key the side
-  // off where the pet *is*" is the leg's target whenever `travelling` is false — settled, the pet
-  // *is* at its target — and the last settled answer in between. **Holding it is safe in the middle
-  // of the window and not at its ends**: both sides fit while the pet's x is between 253 and 747 grid
-  // at W = 1280, so a leg that ends near an edge can carry the held side past that edge for its last
-  // stretch — a full crossing puts the panel entirely off screen in the final frames — and it snaps
-  // to the correct side when the leg settles. That residual is recorded in §14 (the third departure)
-  // rather than fixed; no side rule this file can compute avoids it, because the only one that does
-  // is a flip timed to a painted position TS cannot read. The flip is live now that wander takes the
-  // pet within 324px of an edge (which is the reachable case it never had), so this holds the answer
-  // rather than predicting it. Written during the render, like `origin` above, and only when settled:
-  // a write mid-leg would replace the held answer with the value it was being held as.
-  // Seeded with the mount decision, which is the settled answer for the mount target — so a leg
-  // already in flight on the first render this is read has a side to hold rather than an invented
-  // one.
-  const previousSide = useRef(legs.target.x > PANEL_FLIP_X);
-  const panelOnLeft = resolvePanelSide(legs.target.x, legs.travelling, previousSide.current);
-  if (!legs.travelling) previousSide.current = panelOnLeft;
 
   return (
     // **The coordinate wrapper** (spec §9). `--x` and `--y` used to live on the rig and they moved
@@ -572,7 +526,6 @@ export function Pet() {
         // The two-axis pair matters too: `-translate-x-1/2` centres the pet horizontally, so
         // home is centred rather than offset 72px right by the sprite's own width.
         // The flip is unaffected — it lives on `PetSprite`'s own `scaleX(-1)`, not here — and
-        // Task 10's panel wrapper is positioned against this rig's box, so it rides along.
         <div
           ref={rigRef}
           className="pointer-events-none absolute top-(--y) left-(--x) -translate-x-1/2 -translate-y-full transition-[top,left] ease-out"
@@ -614,51 +567,13 @@ export function Pet() {
               if (choice.oneShot) setSpent(choice.name);
             }}
           />
-          {/* `Hud`'s root is `flex size-full`, so it takes its width from this wrapper — and only
-              the `w-[240px]` half is load-bearing, since the wrapper's height is auto and the
-              panel is content-height. The coordinate wrapper's `pointer-events-none` is inherited
-              in *both* homes below, so the panel is display-only: no drag, and `Metric`'s `title`
-              tooltip is unreachable too. That is what spec §9 requires of the fullscreen stage, and
-              it costs nothing Step 1 had not already removed — the drag handler was `Hud`'s only
-              event handler, so the tooltip is the sole capability lost that was not leaving
-              anyway. */}
-          {panelVisible && !panelAtWindow ? (
-            <div
-              className={`absolute top-1/2 w-[240px] -translate-y-1/2 ${
-                panelOnLeft ? "right-full mr-3" : "left-full ml-3"
-              }`}
-            >
-              <Hud />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-      {/* §8.1's second home: while the pet is away on the automatic rule the panel stays visible,
-          docked 16px in from the window's top-right corner. It is a sibling of the rig rather than
-          a child of it for the same reason the bubble is — it must not travel out of the window
-          with the pet — and §8.1's switch is `panelAtWindow` above, which fires as the phase
-          leaves `in` rather than at the end of the exit leg. */}
-      {panelVisible && panelAtWindow ? (
-        <div className="absolute top-4 right-4 w-[240px]">
-          <Hud />
         </div>
       ) : null}
       {/* The message's own surface, and the only reason this wrapper exists in `out` (spec §9): it
           anchors above the pet's head while the room there can hold the message and at the window's
           bottom centre otherwise, so a message is neither lost to the latch nor pushed off the top
           edge by a pet standing high in the window. `headroom` is that room; the comparison is the
-          bubble's, because only the bubble knows how tall the message is.
-          **Last in this wrapper on purpose, and that is a decision about paint order rather than
-          its position's side effect.** A pet-anchored bubble can reach the corner panel above while
-          the pet is mid-height on its way out or in — the panel is at `top-4 right-4` for the whole
-          of `leaving` and `arriving`, and a bubble above a head 100-300px down the right-hand side
-          overlaps it. (The panel *beside* the pet cannot collide with it: that one is centred on the
-          pet's own box, and the bubble ends a gap above the head.) Since one of the two has to be
-          painted over, it is the panel: a message missing its opening lines reads as a rendering
-          fault and is the one loss §9 forbids ("a message must never be lost"), while a panel that
-          is not visible where the pet's message is reads as a state the app is already in — the
-          panel is legitimately absent in `following` and `pinned`, and it is back at the pet's side
-          the moment the leg ends. */}
+          bubble's, because only the bubble knows how tall the message is. */}
       <SpeechBubble headroom={headroom} />
     </div>
   );

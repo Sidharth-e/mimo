@@ -316,7 +316,7 @@ describe("legDurationMs", () => {
   });
 
   it("ceilings a full-width leg", () => {
-    expect(legDurationMs(at(0, 500), at(GRID_MAX, 500), 1280)).toBe(MAX_LEG_MS);
+    expect(legDurationMs(at(0, 500), at(GRID_MAX, 500), 4000)).toBe(MAX_LEG_MS);
   });
 
   it("floors a two-grid-unit leg, and stays finite", () => {

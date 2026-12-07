@@ -114,6 +114,141 @@
   @apply font-mono tabular-nums;
 }
 
+/* ---- AI cursor (ported from roso's PointerOverlay) ---------------------------------------- */
+
+.agent-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: hidden;
+  white-space: nowrap;
+  border-radius: 999px;
+  padding: 3px 9px 3px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: linear-gradient(135deg, var(--agent-tone, var(--primary)), var(--tertiary));
+  box-shadow: 0 6px 20px -6px color-mix(in srgb, var(--agent-tone, var(--primary)) 70%, transparent);
+}
+
+.agent-chip-text {
+  display: inline-flex;
+  align-items: center;
+  animation: agent-chip-in 160ms ease-out;
+}
+
+.agent-chip-shimmer {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgb(255 255 255 / 0.35) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: agent-shimmer 2.4s ease-in-out infinite;
+}
+
+.agent-label {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--agent-tone, var(--primary)) 35%, transparent);
+  background: var(--surface);
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--foreground);
+  box-shadow: 0 4px 14px -6px rgb(0 0 0 / 0.35);
+  animation: agent-chip-in 200ms ease-out;
+}
+
+.agent-trail {
+  animation: agent-fade-out 450ms ease-out forwards;
+}
+
+.agent-trail-path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation-name: agent-trail-draw;
+  animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+  animation-fill-mode: forwards;
+}
+
+.agent-lock {
+  animation: agent-lock-in 260ms cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+
+.agent-lock-pulse {
+  animation: agent-pulse 1.4s ease-in-out infinite;
+}
+
+.agent-scan {
+  background: linear-gradient(90deg, transparent, var(--agent-tone, var(--primary)), transparent);
+  animation: agent-scan 450ms ease-out forwards;
+}
+
+.agent-ripple {
+  width: 20px;
+  height: 20px;
+  opacity: 0;
+  animation: agent-ripple 600ms ease-out 80ms forwards;
+}
+
+.agent-spark-spin {
+  animation: agent-twinkle 1.6s ease-in-out infinite;
+}
+
+.agent-bob {
+  animation: agent-bob 1.6s ease-in-out infinite;
+}
+
+.agent-dot {
+  animation: agent-dot 900ms ease-in-out infinite;
+}
+
+@keyframes agent-trail-draw {
+  to { stroke-dashoffset: 0; }
+}
+@keyframes agent-fade-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes agent-lock-in {
+  from { opacity: 0; scale: 1.35; }
+  to { opacity: 1; scale: 1; }
+}
+@keyframes agent-pulse {
+  0%, 100% { opacity: 0.6; }
+  50% { opacity: 1; }
+}
+@keyframes agent-scan {
+  from { top: 2px; opacity: 0.9; }
+  to { top: calc(100% - 4px); opacity: 0; }
+}
+@keyframes agent-ripple {
+  from { scale: 0.3; opacity: 0.9; }
+  to { scale: 2.6; opacity: 0; }
+}
+@keyframes agent-twinkle {
+  0%, 100% { opacity: 1; scale: 1; }
+  50% { opacity: 0.55; scale: 0.8; }
+}
+@keyframes agent-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -2px; }
+}
+@keyframes agent-dot {
+  0%, 100% { opacity: 0.25; translate: 0 0; }
+  50% { opacity: 1; translate: 0 -2px; }
+}
+@keyframes agent-chip-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: 0 0; }
+}
+@keyframes agent-shimmer {
+  0% { transform: translateX(-100%); }
+  60%, 100% { transform: translateX(100%); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

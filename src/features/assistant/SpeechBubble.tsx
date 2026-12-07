@@ -1,5 +1,46 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { fetchCursorPosition, setHitTesting } from "../../lib/tauri";
+import { GRID_MAX } from "../pet/locomotion";
 import { useAssistantStore } from "./store";
+
+const HOVER_POLL_MS = 90;
+
+/**
+ * The overlay is click-through, so the toast's close button can only be clicked while the window
+ * accepts hits. This polls the real cursor and accepts hits only while it is over the toast — and
+ * never while the prompt or a confirmation owns interactivity, or while the agent is driving the
+ * mouse (a hit-testing overlay would swallow the agent's own clicks).
+ */
+function useHoverHitTesting(ref: React.RefObject<HTMLElement | null>, active: boolean) {
+  const open = useAssistantStore((s) => s.open);
+  const pending = useAssistantStore((s) => s.pending !== null);
+  const running = useAssistantStore((s) => s.runStartedAt !== null);
+  const enabled = active && !open && !pending && !running;
+
+  useEffect(() => {
+    if (!enabled) return;
+    let on = false;
+    let cancelled = false;
+    const tick = async () => {
+      const point = await fetchCursorPosition().catch(() => null);
+      const box = ref.current?.getBoundingClientRect();
+      if (cancelled) return;
+      const px = point ? { x: (point.x / GRID_MAX) * window.innerWidth, y: (point.y / GRID_MAX) * window.innerHeight } : null;
+      const inside =
+        !!px && !!box && px.x >= box.left - 4 && px.x <= box.right + 4 && px.y >= box.top - 4 && px.y <= box.bottom + 4;
+      if (inside !== on) {
+        on = inside;
+        void setHitTesting(inside);
+      }
+    };
+    const id = window.setInterval(() => void tick(), HOVER_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+      if (on) void setHitTesting(false);
+    };
+  }, [enabled, ref]);
+}
 
 const BUBBLE_TTL_MS = 20_000;
 
@@ -133,7 +174,7 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
   // first measurement, which is one render the browser never paints — and the window anchor
   // covers it, so the unmeasured state is a sound position rather than a guess.
   const [height, setHeight] = useState<number | null>(null);
-  const bubbleRef = useRef<HTMLParagraphElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     setHeight(bubbleRef.current?.getBoundingClientRect().height ?? null);
   }, [bubble]);
@@ -163,6 +204,8 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
   // replays renders under `StrictMode` (which `main.tsx` sets), so a render-phase write would be
   // read back by the replay and turn the first cut into a slide — in the development build only,
   // which is the wrong half to get wrong. The ref therefore holds the last *committed* answer.
+  useHoverHitTesting(bubbleRef, bubble !== null);
+
   const wasAbove = useRef(false);
   const riding = above && wasAbove.current;
   useEffect(() => {
@@ -183,14 +226,27 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
   const style = above ? { ...PET_ANCHOR, transitionDuration: ride?.transitionDuration } : undefined;
 
   return (
-    <p
+    <div
       ref={bubbleRef}
       role="status"
       aria-live="polite"
-      className={`surface absolute w-[260px] px-4 py-2.5 text-sm leading-snug ${placement} ${bounceClass}`}
+      className={`surface group pointer-events-auto absolute w-[260px] py-2.5 pr-8 pl-4 text-sm leading-snug ${placement} ${bounceClass}`}
       style={style}
     >
-      {bubble}
-    </p>
+      <p className="m-0">{bubble}</p>
+      <button
+        type="button"
+        aria-label="Dismiss"
+        onClick={() => {
+          setBubble(null);
+          void setHitTesting(false);
+        }}
+        className="absolute top-1.5 right-1.5 inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
+      >
+        <svg viewBox="0 0 16 16" className="size-3.5" aria-hidden="true">
+          <path d="M4 4l8 8M12 4l-8 8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
   );
 }

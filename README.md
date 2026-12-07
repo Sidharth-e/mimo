@@ -22,6 +22,28 @@ Built on Tauri 2 + React.
 bar, and no window chrome, so there is no other way to close it. The overlay is
 click-through by default, so mouse input goes to the game underneath it.
 
+## Agent harness
+
+The assistant's loop follows roso's *plan → act → verify* design (`src/features/assistant/`):
+
+- **Plans first.** Multi-step goals get a short checklist from a planner call. The checklist is
+  shown in the top-right agent panel and fed to the actor every turn. The actor ticks steps off
+  with `complete_step` once a screenshot proves them.
+- **Checks its work.** A final answer while plan steps are still unverified is sent back once,
+  with a fresh screenshot.
+- **Settles on screen stability, not sleeps.** After an action it waits until two consecutive
+  screen thumbnails match (`wait_screen_stable`), up to 1.2 s, or 3.5 s for app and URL launches.
+- **Catches loops.** It detects direct repeats and A-B oscillation. Scrolling, waiting and arrow
+  keys get a longer leash. It also refuses to reopen a URL it just opened.
+- **Tools:** look, zoom, move, click, drag, type, `paste_text` (fast, clipboard restored),
+  press keys, scroll, open app or URL, wait, `read_clipboard`, point, `complete_step`.
+
+The AI cursor glides along the same eased bezier arc as the real mouse (`GlidePath` in
+`control.rs`, `glidePath` in `glide.ts`). It draws a comet trail, locks brackets onto the
+target, ripples on clicks, and carries a live status chip. While the agent works, the pet
+steps aside to a bottom corner and leaves the work to the cursor. It only crosses to the other
+corner if the cursor needs its spot. Messages have a close button: hover the toast and click ×.
+
 ## Layout
 
 ```

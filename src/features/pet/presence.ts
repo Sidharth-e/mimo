@@ -8,7 +8,7 @@ import { GRID_MAX, TRAVEL_EPSILON } from "./locomotion";
 export const AWAY_AFTER_S = 15;
 export const EXPLICIT_HOLD_S = 10;
 export const IDLE_POLL_MS = 1000;
-export const PET_SPEED_PX_PER_S = 320;
+export const PET_SPEED_PX_PER_S = 520;
 export const MIN_LEG_MS = 120;
 export const MAX_LEG_MS = 4000;
 export const PANEL_FLIP_X = 600;

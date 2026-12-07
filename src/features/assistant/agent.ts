@@ -3,6 +3,20 @@ import { OllamaApiError, ollamaClient } from "../../lib/api";
 import { ollamaChatResponseSchema, type ScreenCapture } from "../../lib/schemas";
 import { captureScreen, resumeActions } from "../../lib/tauri";
 import { useSettingsStore } from "./settings";
+import {
+  createPlan,
+  detectProgressingCycleAbort,
+  detectRepetitionLevel,
+  doneGate,
+  formatPlanForActor,
+  isDuplicateUrlCall,
+  isNaturallyRepeatableCall,
+  needsPlanner,
+  normalizeUrlForDedup,
+  openPlanSteps,
+  parsePlannerReply,
+  MAX_PLAN_STEPS,
+} from "./harness";
 import { useAssistantStore, type ChatMessage } from "./store";
 import {
   describeToolCall,
@@ -32,12 +46,25 @@ export type RunJournal = {
   recoveryCycles: number;
 };
 
+const PLANNER_TIMEOUT_MS = 25_000;
+const MAX_SIGNATURE_HISTORY = 12;
+
+const PLANNER_PROMPT = [
+  "You are the planner for mimo, an agent that operates the user's computer with mouse, keyboard, apps and URLs.",
+  `Break the user's goal into 2-${MAX_PLAN_STEPS} short, concrete, verifiable steps, in order. Each step is one visible outcome (e.g. "Safari shows the Tauri releases page"), not a mouse movement.`,
+  "Prefer direct routes: open_url for websites, open_app for apps, keyboard shortcuts over menus.",
+  "Use the screenshot to skip steps that are already done.",
+  'Reply with JSON only: {"steps": ["...", "..."]}',
+].join(" ");
+
 const SYSTEM_PROMPT = [
-  "You are mimo, a fast, resilient AI assistant living as an overlay on the user's screen, built for long multi-step workflows.",
+  "You are mimo, a fast, resilient AI agent living as an overlay on the user's screen, built for long multi-step workflows. You can see the screen, move and click the mouse, type, paste, press shortcuts, scroll, drag, open apps and URLs, read the clipboard, and track a plan.",
   "Keep final replies to one or two short sentences; they appear in a speech bubble.",
   "A current screenshot is already attached when available, so act directly without calling look_at_screen unless you need a fresh view.",
   "Screen coordinates use a 0-1000 grid: (0,0) is top-left, (1000,1000) is bottom-right. Screenshots include bold 100-unit grid labels on all four edges, 50-unit midpoint lines, 25-unit edge ticks, and a red crosshair at the real mouse cursor. For small targets (such as close 'x' buttons, tabs, or small icons) or whenever a click misses, ALWAYS call zoom_screen around the approximate (x, y) first to get a magnified crop with 10-unit grid lines and 20-unit coordinate labels in the 0-1000 global space, then click the exact center. Prefer keyboard shortcuts (e.g. cmd+w to close a tab) when faster and safer.",
   "Work fast by batching consecutive predictable actions in a single turn (for example: click an input field and type_text with press_return: true, or move_mouse to open a hover menu and click) whenever the next action does not depend on unknown new UI.",
+  "For long text, code or non-ASCII text use paste_text instead of type_text. Use read_clipboard after cmd+c to extract text exactly.",
+  "When a plan is shown, work through it in order and call complete_step as soon as a screenshot proves a step is done; do not give the final answer while plan steps are unverified.",
   "point_at only moves the visual indicator and does NOT move or click the real cursor; use move_mouse, click (supports left/right/middle and clicks: 1, 2, or 3), drag, type_text, press_keys, scroll, open_app, open_url, or wait (up to 30000ms) to perform real actions.",
   "When calling click, drag, type_text, or press_keys, include a short 'reason' describing the target, and set 'important: true' ONLY for important or destructive actions like deleting, removing, closing, quitting, saving, or overwriting.",
   "After each batch of actions, inspect the returned post-action screenshot to verify that the task actually took effect on screen. If nothing changed or an app is still loading, recover proactively: adjust coordinates, use double: true or clicks: 3, try keyboard shortcuts, dismiss blocking dialogs with Escape, switch/focus the target app, or call wait.",
@@ -304,6 +331,55 @@ export function callSignature(
   );
 }
 
+/**
+ * roso's planner stage: one tool-less round-trip that turns the goal into a short checklist.
+ * Any failure (timeout, bad JSON, network) falls back to no plan; it is never fatal.
+ */
+async function planGoal(
+  model: string,
+  prompt: string,
+  capture: ScreenCapture | null,
+  signal: AbortSignal,
+): Promise<string[]> {
+  const timeout = new AbortController();
+  const onAbort = () => timeout.abort();
+  signal.addEventListener("abort", onAbort, { once: true });
+  const timer = window.setTimeout(() => timeout.abort(), PLANNER_TIMEOUT_MS);
+  try {
+    const payload: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: PLANNER_PROMPT },
+        {
+          role: "user",
+          content: `Goal: ${prompt}`,
+          ...(capture ? { images: [capture.imageBase64] } : {}),
+        },
+      ],
+      stream: false,
+      format: "json",
+      keep_alive: "15m",
+      options: { temperature: 0.1 },
+    };
+    if (!modelsWithoutThinkParam.has(model)) {
+      payload.think = false;
+    }
+    const { data } = await ollamaClient.post("/api/chat", payload, { signal: timeout.signal });
+    const reply = ollamaChatResponseSchema.parse(data).message;
+    return parsePlannerReply(reply.content);
+  } catch {
+    return [];
+  } finally {
+    window.clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+function buildSystemMessage(): ChatMessage {
+  const planText = formatPlanForActor(useAssistantStore.getState().plan);
+  return { role: "system", content: planText ? `${SYSTEM_PROMPT}\n\n${planText}` : SYSTEM_PROMPT };
+}
+
 export async function askAssistant(prompt: string): Promise<string> {
   activeAbortController?.abort();
   const controller = new AbortController();
@@ -323,8 +399,25 @@ export async function askAssistant(prompt: string): Promise<string> {
 
   const store = useAssistantStore.getState();
   const model = useSettingsStore.getState().model;
+  store.beginRun();
+  // Bring the agent's own cursor up where the user's mouse is, so the first move glides from
+  // there and the user sees who is in control from the start.
+  const startAt = initialCapture?.cursor ?? { x: 500, y: 500 };
+  store.setAiCursor({ x: startAt.x, y: startAt.y, clicking: false, verb: "Thinking", tone: "primary", seq: 1 });
 
-  const systemMessage: ChatMessage = { role: "system", content: SYSTEM_PROMPT };
+  if (needsPlanner(prompt)) {
+    store.setPhase("planning");
+    store.setBubble("Planning…");
+    const steps = await planGoal(model, prompt, initialCapture, controller.signal);
+    if (controller.signal.aborted) {
+      return "Stopped";
+    }
+    if (steps.length >= 2) {
+      useAssistantStore.getState().setPlan(createPlan(steps));
+    }
+  }
+
+  let systemMessage: ChatMessage = buildSystemMessage();
   const initialUserMessage: ChatMessage = initialCapture
     ? {
         role: "user",
@@ -348,9 +441,12 @@ export async function askAssistant(prompt: string): Promise<string> {
   };
 
   let failed = false;
-  let lastSignature = "";
-  let prevSignature = "";
+  let signatureHistory: string[] = [];
   let repeatCount = 0;
+  let actedOnComputer = false;
+  let doneRejected = false;
+  let lastOpenedUrl: string | null = null;
+  let lastActionWasOpenUrl = false;
   let consecutiveFailures = 0;
   let consecutiveRecoveryCycles = 0;
   let autoApproveRun = false;
@@ -362,6 +458,7 @@ export async function askAssistant(prompt: string): Promise<string> {
       return false;
     }
     const elapsed = formatElapsed(Date.now() - startedAt);
+    useAssistantStore.getState().setPhase("recovering");
     useAssistantStore
       .getState()
       .setBubble(
@@ -382,8 +479,8 @@ export async function askAssistant(prompt: string): Promise<string> {
     anchorUserIndex = 1;
     repeatCount = 0;
     consecutiveFailures = 0;
-    lastSignature = "";
-    prevSignature = "";
+    signatureHistory = [];
+    useAssistantStore.getState().setPhase("thinking");
     return true;
   };
 
@@ -398,6 +495,11 @@ export async function askAssistant(prompt: string): Promise<string> {
       if (Date.now() >= deadlineMs) {
         return `Reached the ${Math.round(MAX_RUN_DURATION_MS / 60_000)}-minute run limit after ${journal.totalSteps} steps.`;
       }
+
+      // The plan changes as steps complete, so the system message is rebuilt every round.
+      systemMessage = buildSystemMessage();
+      messages[0] = systemMessage;
+      useAssistantStore.getState().setPhase("thinking");
 
       const recap = buildProgressRecap(journal, Date.now() - startedAt);
       let reply;
@@ -433,6 +535,28 @@ export async function askAssistant(prompt: string): Promise<string> {
       });
 
       if (!reply.tool_calls?.length) {
+        const gate = doneGate({
+          plan: useAssistantStore.getState().plan,
+          actedOnComputer,
+          alreadyRejected: doneRejected,
+        });
+        if (gate === "reject") {
+          doneRejected = true;
+          const plan = useAssistantStore.getState().plan;
+          const open = openPlanSteps(plan).map((i) => `${i + 1}. ${plan[i].title}`);
+          useAssistantStore.getState().setPhase("verifying");
+          useAssistantStore.getState().setBubble("Verifying the result…");
+          const fresh = await captureScreen().catch(() => null);
+          messages.push({
+            role: "user",
+            content: [
+              `Before finishing, verify on this fresh screenshot. These plan steps are not marked complete: ${open.join("; ")}.`,
+              "If they are done, call complete_step for each and then answer. If not, keep working on them.",
+            ].join(" "),
+            ...(fresh ? { images: [fresh.imageBase64] } : {}),
+          });
+          continue;
+        }
         const text = reply.content.trim() || "Done.";
         store.setHistory([
           ...store.history,
@@ -442,18 +566,24 @@ export async function askAssistant(prompt: string): Promise<string> {
         return text;
       }
 
+      // roso's repetition rules: direct repeats and A-B cycles. Turns made only of naturally
+      // repeatable actions (scrolling, waiting, arrow keys) only abort on a much longer streak.
       const signature = callSignature(reply.tool_calls);
-      if (signature === lastSignature || (prevSignature !== "" && signature === prevSignature)) {
-        repeatCount += 1;
-      } else {
-        repeatCount = 1;
+      const repeatable = reply.tool_calls.every(isNaturallyRepeatableCall);
+      const repetition = repeatable
+        ? detectProgressingCycleAbort(signatureHistory, signature)
+          ? "abort"
+          : "none"
+        : detectRepetitionLevel(signatureHistory, signature);
+      signatureHistory.push(signature);
+      if (signatureHistory.length > MAX_SIGNATURE_HISTORY) {
+        signatureHistory.splice(0, signatureHistory.length - MAX_SIGNATURE_HISTORY);
       }
-      prevSignature = lastSignature;
-      lastSignature = signature;
+      repeatCount = repetition === "warn" ? TIER1_RECOVERY_THRESHOLD : repetition === "abort" ? TIER3_CHECKPOINT_THRESHOLD : 1;
 
-      if (repeatCount >= TIER3_CHECKPOINT_THRESHOLD) {
-        recordJournalError(journal, `repeated identical step ${repeatCount} times`);
-        const recovered = await performCheckpointRecovery("repeated identical step");
+      if (repetition === "abort") {
+        recordJournalError(journal, "repeated the same step or oscillated between two steps");
+        const recovered = await performCheckpointRecovery("repeated or cycling steps");
         if (!recovered) {
           return `Stopped after ${journal.totalSteps} steps: unable to recover from repeated stuck step.`;
         }
@@ -512,8 +642,18 @@ export async function askAssistant(prompt: string): Promise<string> {
           return "Stopped";
         }
         const label = describeToolCall(call.function.name, call.function.arguments);
-        const elapsed = formatElapsed(Date.now() - startedAt);
-        useAssistantStore.getState().setBubble(`Step ${round + 1} · ${elapsed} · ${label}`);
+        if (isDuplicateUrlCall(call, lastOpenedUrl, lastActionWasOpenUrl)) {
+          messages.push({
+            role: "tool",
+            content:
+              "skipped: that URL was just opened. Inspect the latest screenshot instead; if the page is still loading, call wait.",
+            tool_name: call.function.name,
+          });
+          continue;
+        }
+        useAssistantStore.getState().setPhase("acting");
+        // Per-step progress lives on the AI cursor's chip and in `AgentPanel`; a bubble here would
+        // float beside the very target being acted on.
 
         const isComputerTool = isComputerControlTool(call.function.name);
         const shouldCapture = i === lastCaptureIndex;
@@ -525,6 +665,11 @@ export async function askAssistant(prompt: string): Promise<string> {
         });
         if (isComputerTool) {
           madeNonInteractive = true;
+          actedOnComputer = true;
+          lastActionWasOpenUrl = call.function.name === "open_url";
+          if (lastActionWasOpenUrl && typeof call.function.arguments.url === "string") {
+            lastOpenedUrl = normalizeUrlForDedup(call.function.arguments.url);
+          }
         }
         if (controller.signal.aborted) {
           return "Stopped";
@@ -535,6 +680,7 @@ export async function askAssistant(prompt: string): Promise<string> {
           recordJournalError(journal, `${label}: ${outcome.result}`);
         } else {
           recordJournalAction(journal, label);
+          useAssistantStore.getState().bumpStep();
         }
 
         messages.push({ role: "tool", content: outcome.result, tool_name: call.function.name });
@@ -623,6 +769,7 @@ export async function askAssistant(prompt: string): Promise<string> {
       useAssistantStore
         .getState()
         .setActivity(controller.signal.aborted || failed ? "error" : "idle");
+      useAssistantStore.getState().endRun();
     }
   }
 }

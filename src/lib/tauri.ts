@@ -30,7 +30,8 @@ export type OverlayAction =
       y?: number;
     }
   | { type: "open_url"; url: string }
-  | { type: "open_app"; name: string };
+  | { type: "open_app"; name: string }
+  | { type: "paste_text"; text: string; press_return?: boolean };
 
 export const ASSISTANT_LABEL = "assistant";
 
@@ -62,12 +63,26 @@ export function performAction(action: OverlayAction): Promise<void> {
   return invoke("perform_action", { action });
 }
 
+/** Resolves once the screen has stopped changing (or `maxMs` passes); true if it settled. */
+export async function waitScreenStable(maxMs: number): Promise<boolean> {
+  return z.boolean().parse(await invoke("wait_screen_stable", { maxMs }));
+}
+
+export async function readClipboard(): Promise<string> {
+  return z.string().parse(await invoke("read_clipboard"));
+}
+
 export function resumeActions(): Promise<void> {
   return invoke("resume_actions");
 }
 
 export function setInteractive(interactive: boolean): Promise<void> {
   return invoke("set_interactive", { label: ASSISTANT_LABEL, interactive });
+}
+
+/** Toggle click-through only (no focus change), for hover-to-click affordances. */
+export function setHitTesting(enabled: boolean): Promise<void> {
+  return invoke("set_hit_testing", { label: ASSISTANT_LABEL, enabled });
 }
 
 export async function fetchOllamaApiKey(): Promise<string | null> {

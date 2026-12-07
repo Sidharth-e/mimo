@@ -1,6 +1,6 @@
 import { frameOffset, type PetAnimation, type PetManifest } from "./manifest";
 
-export const PET_SCALE = 0.75;
+export const PET_SCALE = 0.5;
 export const ANIMATION_CLASS_PREFIX = "pet-anim-";
 
 export function animationClassName(name: string): string {

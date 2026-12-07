@@ -92,7 +92,10 @@ pub fn run() {
             assistant::cursor_position,
             assistant::perform_action,
             assistant::resume_actions,
+            assistant::wait_screen_stable,
+            assistant::read_clipboard,
             assistant::set_interactive,
+            assistant::set_hit_testing,
             credentials::ollama_api_key,
             credentials::save_ollama_api_key,
             credentials::clear_ollama_api_key,
@@ -113,6 +116,10 @@ pub fn run() {
             overlay::apply(&assistant);
             fit_to_primary_monitor(&assistant);
             assistant.set_ignore_cursor_events(true)?;
+            // Keep the pet, AI cursor and panels out of screen captures (NSWindowSharingNone on
+            // macOS, WDA_EXCLUDEFROMCAPTURE on Windows), as roso does for its HUD. Without it the
+            // stability poll would see the pet's own animation as the screen never settling.
+            let _ = assistant.set_content_protected(true);
 
             // Games re-assert their own z-order constantly, so topmost has to be refreshed.
             // `overlay::apply` must run on the main thread. Using it instead of

@@ -504,6 +504,94 @@ pub async fn capture_region(
     .map_err(|error| error.to_string())?
 }
 
+const STABILITY_THUMB_WIDTH: u32 = 192;
+const STABILITY_PIXEL_DELTA: i32 = 10;
+const STABLE_DIFF_RATIO: f64 = 0.002;
+const STABILITY_POLL_MS: u64 = 70;
+const MAX_STABILITY_WAIT_MS: u64 = 6000;
+
+/// Grayscale thumbnail of the primary display, box-averaged so sub-pixel flicker and
+/// anti-aliasing noise do not count as change.
+fn primary_thumbnail() -> Result<(u32, u32, Vec<u8>), String> {
+    let monitors = Monitor::all().map_err(|error| error.to_string())?;
+    let monitor = monitors
+        .into_iter()
+        .find(|monitor| monitor.is_primary().unwrap_or(false))
+        .ok_or_else(|| "no primary monitor found".to_string())?;
+    let image = monitor.capture_image().map_err(|error| error.to_string())?;
+    let (w, h) = image.dimensions();
+    if w == 0 || h == 0 {
+        return Ok((0, 0, Vec::new()));
+    }
+    let tw = w.min(STABILITY_THUMB_WIDTH);
+    let th = ((f64::from(h) * f64::from(tw) / f64::from(w)).round() as u32).max(1);
+    let small = DynamicImage::ImageRgba8(image)
+        .resize_exact(tw, th, FilterType::Triangle)
+        .to_luma8();
+    Ok((tw, th, small.into_raw()))
+}
+
+/// Fraction of thumbnail pixels that changed noticeably, as in roso's
+/// `compute_thumbnail_diff_ratio`. Mismatched sizes count as a full change.
+pub fn thumbnail_diff_ratio(before: &(u32, u32, Vec<u8>), after: &(u32, u32, Vec<u8>)) -> f64 {
+    if before.0 != after.0 || before.1 != after.1 {
+        return 1.0;
+    }
+    if before.2.is_empty() {
+        return 0.0;
+    }
+    let changed = before
+        .2
+        .iter()
+        .zip(after.2.iter())
+        .filter(|(a, b)| (i32::from(**a) - i32::from(**b)).abs() > STABILITY_PIXEL_DELTA)
+        .count();
+    changed as f64 / before.2.len() as f64
+}
+
+/// Waits until two consecutive polls show a still screen, or `max_ms` passes. Ported from
+/// roso's `wait_until_screen_stable`: an action's effect is judged once the UI stops moving
+/// rather than after a fixed sleep, so fast UIs are not over-waited and slow ones are not
+/// screenshotted mid-animation. Returns whether the screen settled.
+#[tauri::command]
+pub async fn wait_screen_stable(max_ms: Option<u64>) -> Result<bool, String> {
+    let budget = max_ms.unwrap_or(1500).clamp(100, MAX_STABILITY_WAIT_MS);
+    tauri::async_runtime::spawn_blocking(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget);
+        let mut previous = primary_thumbnail()?;
+        let mut stable_streak = 0u8;
+        while std::time::Instant::now() < deadline {
+            if control::is_stopped() {
+                return Ok(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(STABILITY_POLL_MS));
+            let current = primary_thumbnail()?;
+            if thumbnail_diff_ratio(&previous, &current) < STABLE_DIFF_RATIO {
+                stable_streak += 1;
+                if stable_streak >= 2 {
+                    return Ok(true);
+                }
+            } else {
+                stable_streak = 0;
+            }
+            previous = current;
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn read_clipboard() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let text = control::read_clipboard_text()?;
+        Ok(text.chars().take(control::MAX_CLIPBOARD_READ_CHARS).collect())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub fn cursor_position() -> Option<GridPoint> {
     current_cursor_point()
@@ -573,9 +661,34 @@ pub fn set_interactive(app: AppHandle, label: String, interactive: bool) -> Resu
     set_interactive_state(&window, interactive).map_err(|error| error.to_string())
 }
 
+/// Lets the click-through overlay take mouse clicks without becoming key or stealing focus
+/// (the panel is non-activating), so a hovered toast's close button can be clicked while the
+/// user's app keeps keyboard focus.
+#[tauri::command]
+pub fn set_hit_testing(app: AppHandle, label: String, enabled: bool) -> Result<(), String> {
+    let window = app
+        .get_webview_window(&label)
+        .ok_or_else(|| "window not found".to_string())?;
+    let target = window.clone();
+    window
+        .run_on_main_thread(move || {
+            let _ = target.set_ignore_cursor_events(!enabled);
+        })
+        .map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thumbnail_diff_counts_only_noticeable_changes() {
+        let a = (4, 1, vec![10, 10, 10, 10]);
+        let b = (4, 1, vec![15, 10, 200, 10]);
+        assert!((thumbnail_diff_ratio(&a, &b) - 0.25).abs() < 1e-9);
+        assert_eq!(thumbnail_diff_ratio(&a, &a), 0.0);
+        assert_eq!(thumbnail_diff_ratio(&a, &(2, 2, vec![10; 4])), 1.0);
+    }
 
     #[test]
     fn encodes_rgb_jpeg_to_base64() {

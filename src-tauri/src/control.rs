@@ -10,6 +10,8 @@ use serde::Deserialize;
 
 const GRID: f64 = 1000.0;
 const MAX_TEXT_CHARS: usize = 2000;
+const MAX_PASTE_CHARS: usize = 20_000;
+pub const MAX_CLIPBOARD_READ_CHARS: usize = 4000;
 const MAX_SCROLL: i32 = 50;
 const MAX_APP_NAME_CHARS: usize = 64;
 const STOP_COOLDOWN: Duration = Duration::from_secs(6);
@@ -70,6 +72,13 @@ pub enum Action {
     },
     OpenApp {
         name: String,
+    },
+    /// Put `text` on the clipboard and paste it: far faster than typing for long text, and
+    /// immune to keyboard-layout and autocomplete quirks. The previous clipboard is restored.
+    PasteText {
+        text: String,
+        #[serde(default)]
+        press_return: bool,
     },
 }
 
@@ -239,8 +248,89 @@ fn build_interpolated_path(
     points
 }
 
+/// Frame interval for visible cursor travel; matches `MOVE_STEP_DELAY`.
+const GLIDE_FRAME_MS: u64 = 8;
+
+/// Eased quadratic-bezier path for visible cursor travel, ported from roso. Kept in sync with
+/// `glidePath` in `src/features/assistant/glide.ts`, so the drawn AI cursor and the real cursor
+/// trace the same arc at the same pace instead of the real one teleporting ahead.
+#[derive(Debug, Clone, Copy)]
+pub struct GlidePath {
+    start: (f64, f64),
+    control: (f64, f64),
+    end: (f64, f64),
+    distance: f64,
+}
+
+impl GlidePath {
+    pub fn new(start: (f64, f64), end: (f64, f64)) -> Self {
+        let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+        let distance = dx.hypot(dy);
+        let (mx, my) = ((start.0 + end.0) * 0.5, (start.1 + end.1) * 0.5);
+        let bend = (distance * 0.16).min(90.0);
+        let control = if distance > 0.0 {
+            (mx + (-dy / distance) * bend, my + (dx / distance) * bend)
+        } else {
+            (mx, my)
+        };
+        Self { start, control, end, distance }
+    }
+
+    /// Travel time in ms: short hops are quick, long sweeps stay under half a second.
+    pub fn duration_ms(&self) -> u64 {
+        if self.distance < DIRECT_MOVE_THRESHOLD {
+            return 0;
+        }
+        (180.0 + self.distance * 0.22).clamp(220.0, 480.0) as u64
+    }
+
+    pub fn step_count(&self) -> u32 {
+        ((self.duration_ms() / GLIDE_FRAME_MS) as u32).max(1)
+    }
+
+    /// Point at linear progress `t` in [0, 1], with cubic ease-in-out applied.
+    pub fn point_at(&self, t: f64) -> (f64, f64) {
+        let t = t.clamp(0.0, 1.0);
+        let e = if t < 0.5 {
+            4.0 * t * t * t
+        } else {
+            1.0 - (-2.0 * t + 2.0).powi(3) / 2.0
+        };
+        let u = 1.0 - e;
+        (
+            u * u * self.start.0 + 2.0 * u * e * self.control.0 + e * e * self.end.0,
+            u * u * self.start.1 + 2.0 * u * e * self.control.1 + e * e * self.end.1,
+        )
+    }
+
+    /// Every frame of the glide, ending exactly on `end`.
+    pub fn points(&self) -> Vec<(f64, f64)> {
+        let steps = self.step_count();
+        let mut points: Vec<(f64, f64)> = (1..steps)
+            .map(|i| self.point_at(f64::from(i) / f64::from(steps)))
+            .collect();
+        points.push(self.end);
+        points
+    }
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
 fn build_move_path(start: (i32, i32), end: (i32, i32)) -> Vec<(i32, i32)> {
-    build_interpolated_path(start, end, 120.0, 3.0, 8.0, DIRECT_MOVE_THRESHOLD)
+    let glide = GlidePath::new(
+        (f64::from(start.0), f64::from(start.1)),
+        (f64::from(end.0), f64::from(end.1)),
+    );
+    let mut path: Vec<(i32, i32)> = Vec::new();
+    for (x, y) in glide.points() {
+        let point = (x.round() as i32, y.round() as i32);
+        if point != start && path.last() != Some(&point) {
+            path.push(point);
+        }
+    }
+    if path.last() != Some(&end) {
+        path.push(end);
+    }
+    path
 }
 
 fn build_drag_path(start: (i32, i32), end: (i32, i32)) -> Vec<(i32, i32)> {
@@ -317,7 +407,7 @@ mod macos_mouse {
     use super::{
         CLICK_HOLD_DURATION, CLICK_HOVER_SETTLE, ClickButton, DRAG_STEP_DELAY, MAX_SETTLE_ATTEMPTS,
         MOVE_STEP_DELAY, MULTI_CLICK_INTERVAL, POST_ACTION_SETTLE, SETTLE_POLL_DELAY,
-        build_drag_path, build_move_path, ensure_not_stopped, is_stopped, scale_axis_f64,
+        GlidePath, build_drag_path, ensure_not_stopped, is_stopped, scale_axis_f64,
         screen_to_grid_axis_f64,
     };
 
@@ -533,20 +623,14 @@ mod macos_mouse {
         target_y: f64,
     ) -> Result<(), String> {
         let start = current_location();
-        let target_i = (target_x.round() as i32, target_y.round() as i32);
         let path = match start {
-            Some((sx, sy)) => build_move_path((sx.round() as i32, sy.round() as i32), target_i),
-            None => vec![target_i],
+            Some(from) => GlidePath::new(from, (target_x, target_y)).points(),
+            None => vec![(target_x, target_y)],
         };
         let mut prev = start.unwrap_or((target_x, target_y));
         let last_index = path.len().saturating_sub(1);
-        for (index, &(ix, iy)) in path.iter().enumerate() {
+        for (index, &(px, py)) in path.iter().enumerate() {
             ensure_not_stopped()?;
-            let (px, py) = if index == last_index {
-                (target_x, target_y)
-            } else {
-                (f64::from(ix), f64::from(iy))
-            };
             let pt = CGPoint { x: px, y: py };
             post_mouse_event(
                 source,
@@ -990,12 +1074,73 @@ fn open_app(name: &str) -> Result<(), String> {
     Err("opening applications is only supported on macOS".into())
 }
 
+#[cfg(target_os = "macos")]
+pub fn read_clipboard_text() -> Result<String, String> {
+    let output = std::process::Command::new("/usr/bin/pbpaste")
+        .output()
+        .map_err(|error| error.to_string())?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_clipboard_text() -> Result<String, String> {
+    Err("reading the clipboard is only supported on macOS".into())
+}
+
+#[cfg(target_os = "macos")]
+fn write_clipboard_text(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = std::process::Command::new("/usr/bin/pbcopy")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| error.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("pbcopy has no stdin")?
+        .write_all(text.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let status = child.wait().map_err(|error| error.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err("pbcopy failed".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn paste_text(text: &str, press_return: bool) -> Result<(), String> {
+    if text.chars().count() > MAX_PASTE_CHARS {
+        return Err("text is too long to paste".into());
+    }
+    let previous = read_clipboard_text().ok();
+    write_clipboard_text(text)?;
+    std::thread::sleep(Duration::from_millis(40));
+    let mut enigo = new_enigo()?;
+    let result = press_chord(&mut enigo, "cmd+v");
+    // The target app reads the pasteboard asynchronously; restoring too early pastes the old text.
+    std::thread::sleep(Duration::from_millis(180));
+    if result.is_ok() && press_return {
+        press_chord(&mut enigo, "return")?;
+    }
+    if let Some(previous) = previous {
+        let _ = write_clipboard_text(&previous);
+    }
+    result
+}
+
+#[cfg(not(target_os = "macos"))]
+fn paste_text(_text: &str, _press_return: bool) -> Result<(), String> {
+    Err("pasting is only supported on macOS; use type_text".into())
+}
+
 pub fn perform(action: Action) -> Result<(), String> {
     ensure_not_stopped()?;
 
     match action {
         Action::OpenUrl { url } => open_url(&url),
         Action::OpenApp { name } => open_app(&name),
+        Action::PasteText { text, press_return } => paste_text(&text, press_return),
         Action::MoveMouse { x, y } => {
             #[cfg(target_os = "macos")]
             {
@@ -1248,6 +1393,28 @@ mod tests {
         for pair in path.windows(2) {
             assert_ne!(pair[0], pair[1]);
         }
+    }
+
+    #[test]
+    fn glide_path_starts_and_ends_on_its_endpoints_and_bends() {
+        let path = GlidePath::new((100.0, 100.0), (700.0, 400.0));
+        assert_eq!(path.point_at(0.0), (100.0, 100.0));
+        let end = path.point_at(1.0);
+        assert!((end.0 - 700.0).abs() < 1e-9 && (end.1 - 400.0).abs() < 1e-9);
+        // The midpoint sits off the straight line: the arc bends.
+        let mid = path.point_at(0.5);
+        let on_line_y = 100.0 + (mid.0 - 100.0) * (300.0 / 600.0);
+        assert!((mid.1 - on_line_y).abs() > 5.0);
+        let duration = path.duration_ms();
+        assert!((220..=480).contains(&duration));
+        assert_eq!(path.points().last(), Some(&(700.0, 400.0)));
+    }
+
+    #[test]
+    fn glide_path_skips_travel_for_tiny_moves() {
+        let path = GlidePath::new((10.0, 10.0), (11.0, 11.0));
+        assert_eq!(path.duration_ms(), 0);
+        assert_eq!(path.points(), vec![(11.0, 11.0)]);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { GridPoint } from "../../lib/schemas";
 import type { PetActivity } from "../pet/state";
+import { SIDELINE, sidelineSide, type CursorTone, type PlanStep, type Side } from "./harness";
 
 export type CursorMode = "docked" | "following" | "pinned";
 
@@ -29,9 +30,20 @@ export type PendingConfirmation = {
 };
 
 export type AiCursorState = GridPoint & {
+  /** True while the action lands (click, drag, type): drives the target-lock pulse and ripple. */
   clicking: boolean;
   label?: string;
+  /** Status-chip verb, e.g. "Clicking" (roso's `verbFor`). */
+  verb?: string;
+  /** Agent step number shown on the chip. */
+  step?: number;
+  tone?: CursorTone;
+  /** Bumped per cue so a repeated click on the same spot still replays the lock animation. */
+  seq?: number;
 };
+
+/** Where the agent is in roso's classify → plan → act → verify → report loop. */
+export type AgentPhase = "idle" | "planning" | "acting" | "thinking" | "verifying" | "recovering";
 
 type AssistantState = {
   open: boolean;
@@ -50,6 +62,11 @@ type AssistantState = {
   requestedAt: number | null;
   talking: boolean;
   activity: PetActivity;
+  phase: AgentPhase;
+  plan: PlanStep[];
+  /** Steps executed in the current run, for the progress panel. */
+  stepCount: number;
+  runStartedAt: number | null;
   history: ChatMessage[];
   pending: PendingConfirmation | null;
   setOpen: (open: boolean) => void;
@@ -59,6 +76,14 @@ type AssistantState = {
   setPointer: (pointer: GridPoint | null) => void;
   setAiCursor: (aiCursor: AiCursorState | null) => void;
   pointAt: (point: GridPoint) => void;
+  /** Park the pet in a bottom corner, clear of `target`, while the AI cursor works. */
+  escort: (target: GridPoint | null) => void;
+  setPhase: (phase: AgentPhase) => void;
+  setPlan: (plan: PlanStep[]) => void;
+  beginRun: () => void;
+  bumpStep: () => void;
+  /** End of a run: clear the cursor and send the pet home; the plan stays for a moment. */
+  endRun: () => void;
   dock: () => void;
   goHome: () => void;
   toggleFollowMouse: () => void;
@@ -85,6 +110,10 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   requestedAt: null,
   talking: false,
   activity: "idle",
+  phase: "idle",
+  plan: [],
+  stepCount: 0,
+  runStartedAt: null,
   history: [],
   pending: null,
   setOpen: (open) =>
@@ -122,6 +151,41 @@ export const useAssistantStore = create<AssistantState>((set) => ({
       cursorVisible: true,
       requestedAt: Date.now(),
     }),
+  escort: (target) =>
+    set((state) => {
+      const current: Side = state.pointer && state.pointer.x < 500 ? "left" : "right";
+      const side = sidelineSide(target, current);
+      const point = SIDELINE[side];
+      // Unchanged corner: keep the same object so the pet's leg is not restarted.
+      if (state.cursorMode === "pinned" && state.pointer?.x === point.x && state.pointer.y === point.y) {
+        return {};
+      }
+      return { pointer: point, cursorMode: "pinned", cursorVisible: true, requestedAt: Date.now() };
+    }),
+  setPhase: (phase) => set({ phase }),
+  setPlan: (plan) => set({ plan }),
+  beginRun: () =>
+    set({
+      phase: "thinking",
+      activity: "thinking",
+      plan: [],
+      stepCount: 0,
+      runStartedAt: Date.now(),
+      // Step aside straight away: the AI cursor does the work, the pet watches from its corner.
+      pointer: SIDELINE.right,
+      cursorMode: "pinned",
+      cursorVisible: true,
+      requestedAt: Date.now(),
+    }),
+  bumpStep: () => set((state) => ({ stepCount: state.stepCount + 1 })),
+  endRun: () =>
+    set((state) => ({
+      phase: "idle",
+      aiCursor: null,
+      runStartedAt: null,
+      pointer: null,
+      cursorMode: state.followMouse ? "following" : "docked",
+    })),
   dock: () =>
     set({
       pointer: null,
@@ -166,6 +230,9 @@ export const useAssistantStore = create<AssistantState>((set) => ({
         settingsOpen: false,
         pointer: null,
         aiCursor: null,
+        phase: "idle",
+        plan: [],
+        runStartedAt: null,
         talking: false,
         cursorMode: state.followMouse ? "following" : "docked",
         bubble: "Stopped",
@@ -178,6 +245,8 @@ export const useAssistantStore = create<AssistantState>((set) => ({
       bubble: null,
       pointer: null,
       aiCursor: null,
+      phase: "idle",
+      plan: [],
       cursorMode: state.followMouse ? "following" : "docked",
       history: [],
     })),
