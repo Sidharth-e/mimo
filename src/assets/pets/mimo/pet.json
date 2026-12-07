@@ -3,19 +3,19 @@
   "displayName": "Mimo",
   "spritesheet": "spritesheet.webp",
   "frameWidth": 192,
-  "frameHeight": 208,
+  "frameHeight": 192,
   "columns": 8,
-  "rows": 11,
+  "rows": 10,
   "animations": {
-    "idle": { "row": 0, "frames": 6, "loopMs": 5500 },
-    "runRight": { "row": 1, "frames": 8, "loopMs": 1060 },
-    "runLeft": { "row": 2, "frames": 8, "loopMs": 1060 },
-    "greet": { "row": 3, "frames": 4, "loopMs": 700, "iterations": 2 },
-    "alert": { "row": 4, "frames": 5, "loopMs": 840, "iterations": 2 },
-    "slump": { "row": 5, "frames": 5, "loopMs": 1220, "iterations": 2 },
-    "waiting": { "row": 6, "frames": 6, "loopMs": 1100 },
-    "working": { "row": 7, "frames": 6, "loopMs": 820 },
-    "thinking": { "row": 8, "frames": 6, "loopMs": 1030 },
-    "gaze": { "row": 9, "frames": 16, "loopMs": 0 }
+    "idle": {"row": 0, "frames": 5, "loopMs": 1250},
+    "runLeft": {"row": 1, "frames": 7, "loopMs": 840},
+    "greet": {"row": 2, "frames": 7, "loopMs": 1050, "iterations": 1},
+    "alert": {"row": 3, "frames": 5, "loopMs": 750, "iterations": 1},
+    "slump": {"row": 4, "frames": 5, "loopMs": 1220, "iterations": 1},
+    "waiting": {"row": 5, "frames": 5, "loopMs": 1300},
+    "working": {"row": 6, "frames": 5, "loopMs": 700},
+    "thinking": {"row": 7, "frames": 5, "loopMs": 1500},
+    "celebrate": {"row": 8, "frames": 7, "loopMs": 1100, "iterations": 1},
+    "sleep": {"row": 9, "frames": 4, "loopMs": 2400}
   }
 }

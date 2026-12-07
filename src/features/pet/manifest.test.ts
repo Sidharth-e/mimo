@@ -121,19 +121,28 @@ describe("frameOffset", () => {
 
 describe("bundled pet", () => {
   it("declares its sheet's height, so the schema can check it", () => {
-    expect(parsePetManifest(bundledPet).rows).toBe(11);
+    expect(parsePetManifest(bundledPet).rows).toBe(10);
   });
 
-  it("the bundled manifest stays inside a v2 sheet's grid", () => {
-    // The schema already checks each animation's last frame against `rows`, but only
-    // its *row*. This pins the wrap on both axes — that a multi-frame animation like
-    // `gaze` spills across rows and its last frame still lands inside the 11x8 grid,
-    // including the column bound the schema never reads.
+  it("the bundled manifest stays inside its sheet's grid", () => {
+    // The schema already checks each animation's last frame against `rows`, but only its
+    // *row*. This pins both axes, including the column bound the schema never reads.
     const pet = parsePetManifest(bundledPet);
     for (const animation of Object.values(pet.animations)) {
       const last = frameOffset(pet, animation, animation.frames - 1);
-      expect(last.row).toBeLessThan(11);
-      expect(last.column).toBeLessThan(8);
+      expect(last.row).toBeLessThan(pet.rows ?? 0);
+      expect(last.column).toBeLessThan(pet.columns);
     }
+  });
+
+  it("declares every animation the ladder can choose", () => {
+    // `resolvePetAnimation` names these (with `run` played as `runLeft`); one the pet does not
+    // declare silently falls back to idle, which is how a new pose goes missing unnoticed.
+    const pet = parsePetManifest(bundledPet);
+    const ladder = [
+      "idle", "runLeft", "greet", "alert", "slump", "waiting", "working", "thinking",
+      "celebrate", "sleep",
+    ];
+    for (const name of ladder) expect(animationAt(pet, name), name).not.toBeNull();
   });
 });

@@ -29,6 +29,8 @@ export function petStylesheet(pet: PetManifest, spritesheetUrl: string): string 
   background-image: url("${spritesheetUrl}");
   background-repeat: no-repeat;
   background-size: calc(${sheetWidth}px * var(--pet-scale)) auto;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 6px rgba(140, 200, 255, 0.55));
 }`,
   ];
 

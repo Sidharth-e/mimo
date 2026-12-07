@@ -6,6 +6,8 @@ import { GRID_MAX, TRAVEL_EPSILON } from "./locomotion";
 // One taste knob each, all in the pure module so `pnpm test` can cover the thresholds and
 // nothing downstream has to invent a number. Values are spec §4-§8.
 export const AWAY_AFTER_S = 15;
+/** Away this long and a roaming pet stops where it is and naps; any input wakes it (it goes aside). */
+export const SLEEP_AFTER_S = 120;
 export const EXPLICIT_HOLD_S = 10;
 export const IDLE_POLL_MS = 1000;
 export const PET_SPEED_PX_PER_S = 520;

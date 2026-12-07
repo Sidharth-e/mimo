@@ -17,6 +17,7 @@ import {
   freezesLegOnLeave,
   legDurationMs,
   resolvePresence,
+  SLEEP_AFTER_S,
   type Presence,
   type PresenceInput,
 } from "./presence";
@@ -30,7 +31,7 @@ import { useWander } from "./useWander";
 const pet = parsePetManifest(petJson);
 
 // The rig's clamp below needs the pet's rendered box in CSS pixels, not its grid position:
-// 96 × 104 for the bundled sheet at `PET_SCALE` 0.5.
+// 96 × 96 for the bundled sheet at `PET_SCALE` 0.5.
 const PET_WIDTH = pet.frameWidth * PET_SCALE;
 const PET_HEIGHT = pet.frameHeight * PET_SCALE;
 
@@ -130,6 +131,17 @@ export function Pet() {
   const rigRef = useRef<HTMLDivElement | null>(null);
   const [spent, setSpent] = useState<string | null>(null);
 
+  // A run that ends cleanly — thinking or acting straight back to idle, not to error — earns one
+  // celebration. The flag is cleared by the celebration's own end (below), or by the next run.
+  const [celebrating, setCelebrating] = useState(false);
+  const previousActivity = useRef(activity);
+  useEffect(() => {
+    const before = previousActivity.current;
+    previousActivity.current = activity;
+    if ((before === "thinking" || before === "acting") && activity === "idle") setCelebrating(true);
+    else if (activity !== "idle") setCelebrating(false);
+  }, [activity]);
+
   // Where the pet actually *is*, in grid units, for the one caller that needs the truth rather
   // than a target: `useLegs`'s cancel, which re-anchors a leg the pet has stopped mid-way
   // through (spec §4.4). The rig anchors its **bottom-centre** on the coordinate, so those are
@@ -204,7 +216,11 @@ export function Pet() {
   //   pet instead of walking it home.
   const freezesLeg = freezesLegOnLeave(presenceInput);
 
-  const wander = useWander(presence === "roaming", { halfWidthPx: PET_WIDTH / 2 });
+  // Away long enough, a roaming pet stops drawing new targets and naps where it is. With no
+  // drawn target `resolveLegTarget` falls back to the target already armed, so no leg starts and
+  // a leg in flight finishes first. Any input drops presence to `aside`, which wakes it.
+  const asleep = presence === "roaming" && idleSeconds !== null && idleSeconds >= SLEEP_AFTER_S;
+  const wander = useWander(presence === "roaming" && !asleep, { halfWidthPx: PET_WIDTH / 2 });
 
   // §4.3's "the target it already had", kept beside the previous presence whose transition it is
   // the remember-half of. The mount value is the mount locomotion target, so a machine that is
@@ -338,6 +354,8 @@ export function Pet() {
     tone,
     previousTone: previousTone.current,
     travelling: legs.travelling,
+    celebrating,
+    asleep,
     suppress: spent,
   });
 
@@ -564,7 +582,8 @@ export function Pet() {
             // stale suppress would hold while `activity === "error"` and swallow that error's
             // slump entrance. It clears through those guards, not by another one-shot playing.
             onAnimationEnd={() => {
-              if (choice.oneShot) setSpent(choice.name);
+              if (choice.name === "celebrate") setCelebrating(false);
+              else if (choice.oneShot) setSpent(choice.name);
             }}
           />
         </div>

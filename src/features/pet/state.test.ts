@@ -141,6 +141,25 @@ describe("one-shots fall through once they have played", () => {
     expect(resolvePetAnimation({ ...calm, tone: "hot" }).oneShot).toBe(false);
   });
 
+  it("celebrates a finished run as a one-shot, ahead of the greet that follows it", () => {
+    expect(resolvePetAnimation({ ...calm, celebrating: true })).toEqual({
+      name: "celebrate", oneShot: true,
+    });
+    expect(resolvePetAnimation({ ...calm, celebrating: true, talking: true }).name).toBe("celebrate");
+  });
+
+  it("keeps a pending confirmation above a celebration", () => {
+    expect(resolvePetAnimation({ ...calm, celebrating: true, hasPending: true }).name).toBe("waiting");
+  });
+
+  it("sleeps when asleep and standing still", () => {
+    expect(resolvePetAnimation({ ...calm, asleep: true })).toEqual({ name: "sleep", oneShot: false });
+  });
+
+  it("finishes a flight before it sleeps", () => {
+    expect(resolvePetAnimation({ ...calm, asleep: true, travelling: true }).name).toBe("run");
+  });
+
   it("cannot suppress the hot slump, which is not an entrance", () => {
     const input = { ...calm, tone: "hot" as const, suppress: "slump" };
     expect(resolvePetAnimation(input).oneShot).toBe(false);
@@ -149,9 +168,8 @@ describe("one-shots fall through once they have played", () => {
 
 describe("the sprite row and its mirror", () => {
   it("does not swap the run row when it mirrors, because that cancels", () => {
-    // The bundled sheet's `runRight` row is drawn facing right and its `runLeft` row facing
-    // left, so pairing a row swap with `scaleX(-1)` renders a left-facing pet in *both*
-    // directions and the pet moonwalks when it runs right. The row must therefore be the
+    // Pairing a row swap with `scaleX(-1)` renders a left-facing pet in *both* directions and
+    // the pet moonwalks when it runs right (it did, on the sheet this one replaced). The row must therefore be the
     // same either way, with `flip` alone carrying the direction. This is the assertion that
     // would have caught it: the previous expression lived in `Pet.tsx`'s JSX, where nothing
     // in this node-environment suite could reach it, and it survived four reviews there.
