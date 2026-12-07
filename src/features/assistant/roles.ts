@@ -121,6 +121,7 @@ const PLANNER_PROMPT = [
   `Break the user's goal into 2-${MAX_PLAN_STEPS} short, concrete, verifiable steps, in order. Each step is one visible outcome (e.g. "Safari shows the Tauri releases page"), not a mouse movement.`,
   "Prefer direct routes: open_url for websites, open_app for apps, keyboard shortcuts over menus.",
   "Include the setup a careful person would do without being told: bring the right app to the front, restore or enlarge its window if it is minimized or small, dismiss anything covering the target, and scroll to content that is out of view. The user's request is the goal, not a complete recipe; fill in the obvious steps.",
+  "To collect text from a page (a list, table or article) plan ONE step that reads the whole page with read_page_text, not steps that scroll through it. To save results, plan ONE step that writes the file with save_text_file (it lands in Downloads), not steps that open an editor and type.",
   "Do not plan steps that need the user's secrets or decisions (passwords, payments, 2FA); end the plan before them.",
   "Use the screenshot and the window state, if given, to skip steps that are already done.",
   UNTRUSTED,
@@ -144,10 +145,18 @@ export async function planGoal(
 
 // ---- judge -------------------------------------------------------------------------------------
 
+const FACTS_RULE =
+  "Some work leaves nothing on screen (a file saved in the background, a page's text read). When 'Harness facts' are given, they were recorded by mimo itself and are trusted: accept a goal or step they prove, even though the screen cannot show it.";
+
+function factLines(facts: string[] | undefined): string {
+  return facts?.length ? `\nHarness facts (trusted, off-screen):\n${facts.map((f) => `- ${f}`).join("\n")}` : "";
+}
+
 const JUDGE_PROMPT = [
   "You are the verification judge for mimo, a desktop agent.",
   "Decide from the attached current screenshot whether the user's goal is actually achieved, not merely attempted. The agent's claim is not evidence; only the screen is.",
   "If anything required is missing, say exactly what in one short sentence.",
+  FACTS_RULE,
   UNTRUSTED,
   'Reply with JSON only: {"achieved": true|false, "missing": "..."}',
 ].join(" ");
@@ -164,11 +173,12 @@ export async function verifyGoal(args: {
   claim: string;
   capture: ScreenCapture | null;
   signal: AbortSignal;
+  facts?: string[];
 }): Promise<JudgeVerdict | null> {
   if (!args.capture) return null;
   const content = await callRole("judge", {
     system: JUDGE_PROMPT,
-    user: `Goal: ${args.goal}\nPlan:\n${planLines(args.plan)}\nAgent's claim: ${args.claim.slice(0, 500)}`,
+    user: `Goal: ${args.goal}\nPlan:\n${planLines(args.plan)}\nAgent's claim: ${args.claim.slice(0, 500)}${factLines(args.facts)}`,
     images: [args.capture.imageBase64],
     signal: args.signal,
   });
@@ -179,6 +189,7 @@ const STEP_JUDGE_PROMPT = [
   "You are the step checker for mimo, a desktop agent working through a plan.",
   "Decide from the attached current screenshot whether ONE plan step has visibly taken effect. The agent's evidence is a claim, not proof; only the screen counts.",
   "Be practical: if the screen is consistent with the step being done, accept it. Reject only when the screen shows it is not done (wrong page, dialog still open, field still empty, error shown).",
+  FACTS_RULE,
   UNTRUSTED,
   'Reply with JSON only: {"achieved": true|false, "missing": "..."}',
 ].join(" ");
@@ -190,13 +201,14 @@ export async function verifyStep(args: {
   evidence: string;
   capture: ScreenCapture | null;
   signal: AbortSignal;
+  facts?: string[];
 }): Promise<JudgeVerdict | null> {
   if (!args.capture) return null;
   const content = await callRole(
     "judge",
     {
       system: STEP_JUDGE_PROMPT,
-      user: `Overall goal: ${args.goal}\nStep to check: ${args.step}\nAgent's evidence: ${args.evidence.slice(0, 300) || "(none)"}`,
+      user: `Overall goal: ${args.goal}\nStep to check: ${args.step}\nAgent's evidence: ${args.evidence.slice(0, 300) || "(none)"}${factLines(args.facts)}`,
       images: [args.capture.imageBase64],
       signal: args.signal,
     },

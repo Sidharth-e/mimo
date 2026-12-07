@@ -723,6 +723,83 @@ pub async fn window_control(app: AppHandle, action: String) -> Result<String, St
         .map_err(|error| error.to_string())?
 }
 
+const MAX_WINDOW_TEXT_CHARS: usize = 40_000;
+
+#[tauri::command]
+pub async fn read_window_text() -> Result<crate::ax::WindowText, String> {
+    tauri::async_runtime::spawn_blocking(|| crate::ax::read_window_text(MAX_WINDOW_TEXT_CHARS))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+const MAX_SAVED_FILE_BYTES: usize = 2 * 1024 * 1024;
+const SAVE_EXTENSIONS: [&str; 5] = ["txt", "md", "csv", "json", "tsv"];
+
+/// A bare, safe file name: no folders, no leading dots, a text extension (`.txt` by default).
+fn sanitize_file_name(raw: &str) -> String {
+    let base = raw.rsplit(['/', '\\']).next().unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') { '-' } else { c })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim().to_string();
+    let (stem, ext) = match cleaned.rsplit_once('.') {
+        Some((stem, ext)) if SAVE_EXTENSIONS.contains(&ext.to_lowercase().as_str()) => {
+            (stem.to_string(), ext.to_lowercase())
+        }
+        _ => (cleaned.clone(), "txt".to_string()),
+    };
+    let stem: String = stem.chars().take(80).collect();
+    let stem = if stem.trim().is_empty() { "mimo-notes".to_string() } else { stem.trim().to_string() };
+    format!("{stem}.{ext}")
+}
+
+/// Writes a new text file into ~/Downloads and returns its path. Never overwrites: a name that is
+/// taken gets " (2)", " (3)", … like a browser download.
+#[tauri::command]
+pub async fn save_text_file(name: String, content: String) -> Result<String, String> {
+    if content.len() > MAX_SAVED_FILE_BYTES {
+        return Err(format!("content is too large ({} bytes, max {MAX_SAVED_FILE_BYTES})", content.len()));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let dir = std::path::PathBuf::from(home).join("Downloads");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let file_name = sanitize_file_name(&name);
+        let (stem, ext) = file_name.rsplit_once('.').unwrap_or((&file_name, "txt"));
+        for n in 1..1000 {
+            let candidate = if n == 1 { dir.join(&file_name) } else { dir.join(format!("{stem} ({n}).{ext}")) };
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    file.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+                    return Ok(candidate.display().to_string());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        Err("could not find a free file name".into())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::sanitize_file_name;
+
+    #[test]
+    fn file_names_are_flattened_and_get_a_text_extension() {
+        assert_eq!(sanitize_file_name("trending.txt"), "trending.txt");
+        assert_eq!(sanitize_file_name("../../etc/passwd"), "passwd.txt");
+        assert_eq!(sanitize_file_name("repos.CSV"), "repos.csv");
+        assert_eq!(sanitize_file_name("run.sh"), "run.sh.txt");
+        assert_eq!(sanitize_file_name(".hidden"), "hidden.txt");
+        assert_eq!(sanitize_file_name(""), "mimo-notes.txt");
+    }
+}
+
 #[tauri::command]
 pub async fn read_clipboard() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {

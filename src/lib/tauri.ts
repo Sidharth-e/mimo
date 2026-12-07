@@ -105,6 +105,23 @@ export async function readClipboard(): Promise<string> {
   return z.string().parse(await invoke("read_clipboard"));
 }
 
+const windowTextSchema = z.object({
+  app: z.string(),
+  title: z.string(),
+  text: z.string(),
+  truncated: z.boolean(),
+});
+export type WindowText = z.infer<typeof windowTextSchema>;
+
+export async function readWindowText(): Promise<WindowText> {
+  return windowTextSchema.parse(await invoke("read_window_text"));
+}
+
+/** Writes a new file into ~/Downloads (never overwriting) and returns its full path. */
+export async function saveTextFile(name: string, content: string): Promise<string> {
+  return z.string().parse(await invoke("save_text_file", { name, content }));
+}
+
 export function resumeActions(): Promise<void> {
   return invoke("resume_actions");
 }

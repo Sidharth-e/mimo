@@ -29,6 +29,7 @@ import { adviseRecovery, composeFinalReply, planGoal, ROLE_MODELS, verifyGoal } 
 import { useAssistantStore, type ChatMessage } from "./store";
 import {
   beginToolRun,
+  runFacts,
   describeToolCall,
   isCallImportant,
   setRoundSnapshot,
@@ -77,6 +78,10 @@ Start your message with one line: "Observe: <what the screen shows now> | Next: 
 4. click by coordinates only for what the list cannot see (canvas, images, games, custom UI). For small targets, zoom_screen first.
 Batch predictable actions in one turn (e.g. click a field, then type_text with press_return: true), but never batch past an action that opens UI you have not seen yet.
 For long text, code or non-ASCII text use paste_text. After cmd+c, use read_clipboard to get text exactly.
+
+# Collecting and saving information
+- To gather text from a page or document (a list, a table, search results, an article), call read_page_text once: it returns the whole page, including what is scrolled out of view. Do not scroll and read screenshots to collect lists.
+- To save results to a file, call save_text_file with the complete content; do not open a text editor to type it. Mention the saved path in your final reply.
 
 # Handle obstacles yourself, without asking
 - Window small or partly off-screen: window_control maximize. Window minimized: window_control restore. Wrong app in front: open_app or window_control focus.
@@ -600,6 +605,7 @@ export async function askAssistant(prompt: string): Promise<string> {
             claim,
             capture: fresh,
             signal: controller.signal,
+            facts: runFacts(),
           });
           if (controller.signal.aborted) {
             return "Stopped";

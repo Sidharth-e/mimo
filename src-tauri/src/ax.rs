@@ -61,11 +61,29 @@ pub struct UiSnapshot {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{snapshot, window_control};
+pub use mac::{read_window_text, snapshot, window_control};
 
 #[cfg(not(target_os = "macos"))]
 pub fn snapshot() -> UiSnapshot {
     UiSnapshot::default()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn read_window_text(_max_chars: usize) -> Result<WindowText, String> {
+    Err("reading window text is only supported on macOS".into())
+}
+
+/// All readable text of the focused window, in document order, including what is scrolled out of
+/// view: web pages expose their whole document to Accessibility, so a long list can be read in one
+/// call instead of being scrolled through and read off screenshots.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowText {
+    pub app: String,
+    pub title: String,
+    pub text: String,
+    /// Hit the character, node or time budget: the text stops early.
+    pub truncated: bool,
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -706,6 +724,121 @@ mod mac {
             .map(|r| r.to_grid(&screen))
             .collect::<Vec<GridRect>>();
         snap
+    }
+
+    const TEXT_NODE_BUDGET: usize = 30_000;
+    const TEXT_TIME_BUDGET: Duration = Duration::from_secs(4);
+    const TEXT_ATTRS: [&str; 4] = ["AXRole", "AXChildren", "AXValue", "AXTitle"];
+
+    struct TextWalker {
+        attrs: Cf,
+        deadline: Instant,
+        visited: usize,
+        max_chars: usize,
+        out: String,
+        truncated: bool,
+    }
+
+    impl TextWalker {
+        fn push_line(&mut self, line: &str) {
+            let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+            if line.is_empty() {
+                return;
+            }
+            if self.out.len() + line.len() + 1 > self.max_chars {
+                self.truncated = true;
+                return;
+            }
+            self.out.push_str(&line);
+            self.out.push('\n');
+        }
+
+        fn walk(&mut self, el: &Cf, depth: usize) {
+            if self.truncated {
+                return;
+            }
+            if self.visited >= TEXT_NODE_BUDGET || Instant::now() >= self.deadline {
+                self.truncated = true;
+                return;
+            }
+            self.visited += 1;
+            let mut raw: CFTypeRef = std::ptr::null();
+            let err = unsafe {
+                AXUIElementCopyMultipleAttributeValues(el.ptr(), self.attrs.ptr(), 0, &mut raw)
+            };
+            let Some(values) = (err == AX_SUCCESS).then(|| Cf::owned(raw)).flatten() else {
+                return;
+            };
+            let get = |i: usize| unsafe {
+                if CFArrayGetCount(values.ptr()) as usize > i {
+                    CFArrayGetValueAtIndex(values.ptr(), i as isize)
+                } else {
+                    std::ptr::null()
+                }
+            };
+            let role = string_of(get(0)).unwrap_or_default();
+            match role.as_str() {
+                // Text runs carry their words in AXValue and have nothing below them.
+                "AXStaticText" => {
+                    if let Some(text) = string_of(get(2)) {
+                        self.push_line(&text);
+                    }
+                    return;
+                }
+                "AXTextArea" | "AXTextField" => {
+                    if let Some(text) = string_of(get(2)) {
+                        self.push_line(&text);
+                    }
+                    return;
+                }
+                "AXImage" | "AXMenuBar" => return,
+                _ => {}
+            }
+            if depth >= MAX_DEPTH {
+                return;
+            }
+            for child in array_items(get(1)) {
+                self.walk(&child, depth + 1);
+            }
+        }
+    }
+
+    pub fn read_window_text(max_chars: usize) -> Result<super::WindowText, String> {
+        if unsafe { AXIsProcessTrusted() } == 0 {
+            return Err("mimo needs the Accessibility permission to read window text".into());
+        }
+        let (app, pid) = frontmost_app().ok_or("no frontmost app found")?;
+        enable_manual_accessibility(&app, pid);
+        let window = focused_window(&app).ok_or("the frontmost app has no open window")?;
+        let names: Vec<Cf> = TEXT_ATTRS.iter().map(|n| cfstr(n)).collect();
+        let ptrs: Vec<CFTypeRef> = names.iter().map(Cf::ptr).collect();
+        let attrs = Cf(unsafe {
+            CFArrayCreate(
+                std::ptr::null(),
+                ptrs.as_ptr(),
+                ptrs.len() as isize,
+                std::ptr::addr_of!(kCFTypeArrayCallBacks),
+            )
+        });
+        let mut walker = TextWalker {
+            attrs,
+            deadline: Instant::now() + TEXT_TIME_BUDGET,
+            visited: 0,
+            max_chars,
+            out: String::new(),
+            truncated: false,
+        };
+        walker.walk(&window, 0);
+        Ok(super::WindowText {
+            app: copy_attr(&app, "AXTitle")
+                .and_then(|t| string_of(t.ptr()))
+                .unwrap_or_default(),
+            title: copy_attr(&window, "AXTitle")
+                .and_then(|t| string_of(t.ptr()))
+                .unwrap_or_default(),
+            text: walker.out,
+            truncated: walker.truncated,
+        })
     }
 
     fn set_frame(window: &Cf, x: f64, y: f64, w: f64, h: f64) {
