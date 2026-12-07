@@ -20,9 +20,9 @@
     "wake": {"row": 10, "frames": 7, "loopMs": 1400, "iterations": 1},
     "petted": {"row": 11, "frames": 7, "loopMs": 1200, "iterations": 1},
     "tickled": {"row": 12, "frames": 7, "loopMs": 1100, "iterations": 1},
-    "playLoop": {"row": 13, "frames": 6, "loopMs": 1100, "iterations": 1},
-    "playSwat": {"row": 14, "frames": 7, "loopMs": 1200, "iterations": 1},
-    "playTail": {"row": 15, "frames": 6, "loopMs": 1300, "iterations": 1},
-    "playBall": {"row": 16, "frames": 6, "loopMs": 900, "iterations": 2}
+    "playLoop": {"row": 13, "frames": 6, "loopMs": 1400, "iterations": 2},
+    "playSwat": {"row": 14, "frames": 7, "loopMs": 1500, "iterations": 2},
+    "playTail": {"row": 15, "frames": 6, "loopMs": 1600, "iterations": 2},
+    "playBall": {"row": 16, "frames": 6, "loopMs": 1100, "iterations": 3}
   }
 }

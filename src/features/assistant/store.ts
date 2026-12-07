@@ -5,7 +5,8 @@ import { SIDELINE, sidelineSide, type CursorTone, type PlanStep, type Side } fro
 
 export type CursorMode = "docked" | "following" | "pinned";
 
-export const HOME_POINT: GridPoint = { x: 500, y: 950 };
+/** Where the pet docks: the bottom-right corner (the rig's clamp keeps it fully on screen). */
+export const HOME_POINT: GridPoint = { x: 930, y: 950 };
 
 export type ChatMessage = {
   role: "system" | "user" | "assistant" | "tool";

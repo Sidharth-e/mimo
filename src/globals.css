@@ -269,7 +269,8 @@
 
 /* The loop-de-loop's full turn (Pet.tsx); the sprite rows supply the tumble's poses. */
 .pet-spin {
-  animation: pet-spin 1.1s ease-in-out 1;
+  /* One turn per `playLoop` tumble: 1400ms × 2, as in scripts/pet/build_sheet.py. */
+  animation: pet-spin 1.4s ease-in-out 2;
 }
 
 @keyframes pet-spin {

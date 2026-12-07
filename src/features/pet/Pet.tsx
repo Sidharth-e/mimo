@@ -28,6 +28,7 @@ import { useLegs } from "./useLegs";
 import { usePetVisibility } from "./usePetVisibility";
 import { usePrefersReducedMotion } from "./useReducedMotion";
 import { usePetHover } from "./usePetHover";
+import { useTrailingPoint } from "./useTrailingPoint";
 import { useWander } from "./useWander";
 
 const pet = parsePetManifest(petJson);
@@ -43,6 +44,8 @@ const PLAY_MAX_MS = 18_000;
 const TICKLE_CLICKS = 3;
 const TICKLE_WINDOW_MS = 1_200;
 const HEART_MS = 1_100;
+/** How far behind the cursor a following pet trails. */
+const FOLLOW_DELAY_MS = 250;
 /** A follow step's longest duration: about two cursor polls, so steps chain without a gap. */
 const FOLLOW_MAX_LEG_MS = 90;
 /** ~2% of the window's width of sideways movement before a following pet turns around. */
@@ -94,9 +97,9 @@ function resolveLegTarget(args: {
     // state, no latched mode, and nothing for this file to do.
     return args.cursorMode === "docked" ? HOME_POINT : args.locomotionTarget;
   }
-  // `aside` no longer leaves: the user is at the machine, so the pet gets out of the way by settling
-  // on the bottom edge where it is, and ⌃⌥H (the latch, `hidden`) is how it leaves altogether.
-  if (args.presence === "aside") return { x: args.previousTarget.x, y: HOME_POINT.y };
+  // `aside` no longer leaves: the user is at the machine, so the pet gets out of the way by going
+  // home to its bottom-right dock, and ⌃⌥H (the latch, `hidden`) is how it leaves altogether.
+  if (args.presence === "aside") return HOME_POINT;
   // `hidden` — the one exit presence. Neither reaches this tail as a *walk*: the call
   // site above owns every phase these two can be in — the exit point for `leaving`, for `arriving`'s
   // first frame and for the whole of `out`, the presence target only on `arriving`'s second frame,
@@ -138,6 +141,13 @@ export function Pet() {
   const mode = reducedMotion ? "docked" : cursorMode;
 
   const { data: liveCursor } = useCursorPosition(cursorVisible && mode === "following");
+  // The pet chases where the cursor *was* FOLLOW_DELAY_MS ago: it trails behind a moving cursor and
+  // glides in when it stops, instead of being glued to it.
+  const trailingCursor = useTrailingPoint(
+    liveCursor ?? null,
+    FOLLOW_DELAY_MS,
+    cursorVisible && mode === "following",
+  );
 
   // The OS's own idle reading, or `null` where it cannot be read (spec §4.2). `true` because the
   // hook polls itself at `IDLE_POLL_MS` with `refetchIntervalInBackground`, and every threshold it
@@ -209,7 +219,7 @@ export function Pet() {
   const { target: locomotionTarget } = resolveLocomotion({
     mode,
     pointer,
-    liveCursor: liveCursor ?? null,
+    liveCursor: trailingCursor,
   });
 
   // Presence's row 4 is the pose ladder's own "not idle" (base spec §10.2): `activity !== "idle"`,
