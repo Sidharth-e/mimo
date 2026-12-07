@@ -45,6 +45,11 @@ windows = { version = "0.62", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1", version = "2.1.1" }
 
+# Dependencies (image, xcap, jpeg) are built optimized even in `tauri dev`: unoptimized they
+# took ~2 s per screenshot, stalling every agent step.
+[profile.dev.package."*"]
+opt-level = 3
+
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1

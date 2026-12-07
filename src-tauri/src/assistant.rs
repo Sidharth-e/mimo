@@ -256,14 +256,33 @@ fn draw_coordinate_overlay(img: &mut RgbImage, cursor: Option<&GridPoint>) {
     }
 }
 
-fn capture_primary(cursor: Option<&GridPoint>) -> Result<String, String> {
+/// The raw primary-display grab, and nothing else: this is the only part that has to run while
+/// the overlay is hidden. Resizing, grid drawing and JPEG encoding happen after it is shown again.
+fn grab_primary() -> Result<xcap::image::RgbaImage, String> {
     let monitors = Monitor::all().map_err(|error| error.to_string())?;
     let monitor = monitors
         .into_iter()
         .find(|monitor| monitor.is_primary().unwrap_or(false))
         .ok_or_else(|| "no primary monitor found".to_string())?;
-    let image = monitor.capture_image().map_err(|error| error.to_string())?;
+    monitor.capture_image().map_err(|error| error.to_string())
+}
 
+/// Hides the overlay for the raw grab only. It used to stay hidden through the whole encode,
+/// which in a dev build measured ~2 s per screenshot: the pet vanished on every agent step.
+fn grab_primary_hidden(app: &AppHandle) -> Result<xcap::image::RgbaImage, String> {
+    let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
+    if let Some(window) = &overlay {
+        set_overlay_alpha(window, 0.0);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let grabbed = grab_primary();
+    if let Some(window) = &overlay {
+        set_overlay_alpha(window, 1.0);
+    }
+    grabbed
+}
+
+fn capture_primary(image: xcap::image::RgbaImage, cursor: Option<&GridPoint>) -> Result<String, String> {
     let image = DynamicImage::ImageRgba8(image);
     let image = if image.width() > MAX_CAPTURE_WIDTH {
         let height = ((f64::from(image.height()) * f64::from(MAX_CAPTURE_WIDTH))
@@ -410,17 +429,13 @@ fn draw_region_overlay(
 }
 
 fn capture_region_image(
+    image: xcap::image::RgbaImage,
     x: f64,
     y: f64,
     span: f64,
     cursor: Option<&GridPoint>,
 ) -> Result<String, String> {
-    let monitors = Monitor::all().map_err(|error| error.to_string())?;
-    let monitor = monitors
-        .into_iter()
-        .find(|monitor| monitor.is_primary().unwrap_or(false))
-        .ok_or_else(|| "no primary monitor found".to_string())?;
-    let full = DynamicImage::ImageRgba8(monitor.capture_image().map_err(|error| error.to_string())?);
+    let full = DynamicImage::ImageRgba8(image);
     let fw = full.width();
     let fh = full.height();
     if fw < 4 || fh < 4 {
@@ -454,18 +469,10 @@ fn capture_region_image(
 
 #[tauri::command]
 pub async fn capture_screen(app: AppHandle) -> Result<ScreenCapture, String> {
-    let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(window) = &overlay {
-            set_overlay_alpha(window, 0.0);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
         let cursor = current_cursor_point();
-        let capture_result = capture_primary(cursor.as_ref());
-        if let Some(window) = &overlay {
-            set_overlay_alpha(window, 1.0);
-        }
-        let image_base64 = capture_result?;
+        let raw = grab_primary_hidden(&app)?;
+        let image_base64 = capture_primary(raw, cursor.as_ref())?;
         Ok(ScreenCapture {
             image_base64,
             cursor,
@@ -482,19 +489,11 @@ pub async fn capture_region(
     y: f64,
     span: Option<f64>,
 ) -> Result<ScreenCapture, String> {
-    let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
     let span_val = span.unwrap_or(DEFAULT_ZOOM_SPAN);
     tauri::async_runtime::spawn_blocking(move || {
-        if let Some(window) = &overlay {
-            set_overlay_alpha(window, 0.0);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
         let cursor = current_cursor_point();
-        let capture_result = capture_region_image(x, y, span_val, cursor.as_ref());
-        if let Some(window) = &overlay {
-            set_overlay_alpha(window, 1.0);
-        }
-        let image_base64 = capture_result?;
+        let raw = grab_primary_hidden(&app)?;
+        let image_base64 = capture_region_image(raw, x, y, span_val, cursor.as_ref())?;
         Ok(ScreenCapture {
             image_base64,
             cursor,
@@ -680,6 +679,19 @@ pub fn set_hit_testing(app: AppHandle, label: String, enabled: bool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "timing probe; needs screen recording permission"]
+    fn probe_capture_timing() {
+        let t = std::time::Instant::now();
+        let monitors = Monitor::all().unwrap();
+        let monitor = monitors.into_iter().find(|m| m.is_primary().unwrap_or(false)).unwrap();
+        let raw = monitor.capture_image().unwrap();
+        let raw_ms = t.elapsed().as_millis();
+        let t2 = std::time::Instant::now();
+        let _ = capture_primary(raw, None).unwrap();
+        eprintln!("PROBE raw grab {raw_ms}ms; full capture_primary {}ms", t2.elapsed().as_millis());
+    }
 
     #[test]
     fn thumbnail_diff_counts_only_noticeable_changes() {
