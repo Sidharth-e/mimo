@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SettingsPanel } from "./SettingsPanel";
 import { useAssistantStore } from "./store";
 import { useHasApiKey } from "./useApiKey";
-import { useAskAssistant } from "./useAssistant";
+import { isStopPrompt, stopEverything, useAskAssistant } from "./useAssistant";
 
 const MAX_PROMPT_CHARS = 1000;
 
@@ -12,6 +12,7 @@ export function AssistantBar() {
   const settingsOpen = useAssistantStore((state) => state.settingsOpen);
   const setSettingsOpen = useAssistantStore((state) => state.setSettingsOpen);
   const { data: hasKey, isSuccess } = useHasApiKey();
+  const running = useAssistantStore((state) => state.runStartedAt !== null);
   const { mutate, isPending } = useAskAssistant();
   const [prompt, setPrompt] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -36,13 +37,21 @@ export function AssistantBar() {
   const submit = (event: FormEvent) => {
     event.preventDefault();
     const text = prompt.trim();
-    if (!text || isPending) return;
+    if (!text) return;
+    // "stop" is a command, not a task: sent as a prompt it would start a fresh run (and clear the
+    // native stop flag), so the agent would carry on acting.
+    if (isStopPrompt(text)) {
+      setPrompt("");
+      stopEverything();
+      return;
+    }
+    if (isPending) return;
     setPrompt("");
     setOpen(false);
     mutate(text);
   };
 
-  const canSend = !isPending && prompt.trim().length > 0;
+  const canSend = prompt.trim().length > 0 && (!isPending || isStopPrompt(prompt));
 
   return (
     <form
@@ -82,6 +91,21 @@ export function AssistantBar() {
           <path d="M10 2.2v2M10 15.8v2M2.2 10h2M15.8 10h2M4.5 4.5l1.4 1.4M14.1 14.1l1.4 1.4M4.5 15.5l1.4-1.4M14.1 5.9l1.4-1.4" strokeLinecap="round" />
         </svg>
       </button>
+      {running ? (
+        <button
+          type="button"
+          aria-label="Stop the current task"
+          title="Stop (⌃⌥S)"
+          onClick={() => {
+            setPrompt("");
+            stopEverything();
+          }}
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-error px-3.5 text-sm font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-error"
+        >
+          <span className="size-2.5 rounded-[2px] bg-current" aria-hidden="true" />
+          Stop
+        </button>
+      ) : null}
       <button
         type="submit"
         aria-label="Send"

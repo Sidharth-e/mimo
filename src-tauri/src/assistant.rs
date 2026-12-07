@@ -760,6 +760,12 @@ pub fn resume_actions() {
     control::clear_stop();
 }
 
+/// The same stop as the ⌃⌥S shortcut, for stops that start in the UI (a typed "stop", the Stop button).
+#[tauri::command]
+pub fn stop_actions() {
+    control::trigger_stop();
+}
+
 #[cfg(target_os = "macos")]
 fn focus(window: &WebviewWindow) {
     use tauri_nspanel::ManagerExt;

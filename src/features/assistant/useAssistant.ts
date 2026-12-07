@@ -2,7 +2,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { gridPointSchema } from "../../lib/schemas";
-import { fetchCursorPosition, setInteractive } from "../../lib/tauri";
+import { fetchCursorPosition, setInteractive, stopActions } from "../../lib/tauri";
 import { askAssistant, stopActiveAgentRun } from "./agent";
 import { useAssistantStore } from "./store";
 
@@ -26,6 +26,24 @@ export function useCursorPosition(enabled: boolean) {
     refetchIntervalInBackground: true,
     staleTime: 0,
   });
+}
+
+/** A prompt that means "stop what you are doing", not a new task to carry out. */
+const STOP_PROMPT = /^\s*(stop+|cancel|abort|halt|quit|enough|never ?mind|nvm)\b[\s.!]*(it|that|now|please|pls)?[\s.!]*$/i;
+
+export function isStopPrompt(text: string): boolean {
+  return STOP_PROMPT.test(text);
+}
+
+/**
+ * Ends the active run everywhere: aborts the JS agent loop, blocks native input in Rust (the same
+ * flag ⌃⌥S sets), and resets the overlay. `native: false` skips the Rust half when the shortcut
+ * has already done it.
+ */
+export function stopEverything({ native = true }: { native?: boolean } = {}) {
+  stopActiveAgentRun();
+  if (native) void stopActions().catch(() => undefined);
+  useAssistantStore.getState().stopComputerControl();
 }
 
 export function useAskAssistant() {
@@ -81,10 +99,8 @@ export function useAssistantController() {
       listen(GO_HOME_EVENT, () => useAssistantStore.getState().dock()),
       listen(TALK_TEST_EVENT, startTalkTest),
       listen(TOGGLE_CURSOR_EVENT, () => useAssistantStore.getState().toggleCursorVisible()),
-      listen(STOP_EVENT, () => {
-        stopActiveAgentRun();
-        useAssistantStore.getState().stopComputerControl();
-      }),
+      // The shortcut has already set the Rust-side stop flag; this ends the JS run.
+      listen(STOP_EVENT, () => stopEverything({ native: false })),
     ];
 
     return () => {

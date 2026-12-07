@@ -109,6 +109,10 @@ export function resumeActions(): Promise<void> {
   return invoke("resume_actions");
 }
 
+export function stopActions(): Promise<void> {
+  return invoke("stop_actions");
+}
+
 export function setInteractive(interactive: boolean): Promise<void> {
   return invoke("set_interactive", { label: ASSISTANT_LABEL, interactive });
 }

@@ -93,6 +93,7 @@ pub fn run() {
             assistant::cursor_position,
             assistant::perform_action,
             assistant::resume_actions,
+            assistant::stop_actions,
             assistant::wait_screen_stable,
             assistant::settle_and_capture,
             assistant::screen_baseline,
