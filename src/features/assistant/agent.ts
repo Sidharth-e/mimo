@@ -43,13 +43,17 @@ export const MAX_TOOL_ROUNDS = 1200;
 export const MAX_RUN_DURATION_MS = 30 * 60_000;
 // Two, so the model can compare the screen before and after its last actions.
 const MAX_RETAINED_IMAGES = 2;
-const MAX_CONTEXT_MESSAGES = 18;
+// Room for ~6-8 rounds: with less the model forgets choices it already made and redoes them.
+const MAX_CONTEXT_MESSAGES = 32;
 const MAX_CHAT_RETRIES = 8;
 const RETRY_DELAYS_MS = [1000, 2000, 4000, 8000, 15_000, 20_000, 30_000, 30_000];
 const TIER1_RECOVERY_THRESHOLD = 2;
 const TIER2_RECOVERY_THRESHOLD = 3;
 const TIER3_CHECKPOINT_THRESHOLD = 5;
 export const MAX_RECOVERY_CYCLES = 6;
+/** Cap on recoveries over the whole run; the consecutive count resets after any clean round,
+ * so on its own it never ends an A-B-A-B oscillation. */
+export const MAX_TOTAL_RECOVERIES = 10;
 const MAX_JOURNAL_ENTRIES = 16;
 
 export type RunJournal = {
@@ -88,6 +92,7 @@ For long text, code or non-ASCII text use paste_text. After cmd+c, use read_clip
 - Target below the fold or deep in a list: click_element or find_on_screen (both scroll), or scroll inside the scrollable area the Environment lists.
 - Cookie banners, popups, "what's new" sheets or tips covering the target: dismiss them (Escape, or "Accept"/"Close"/"Not now") and carry on.
 - Still loading: wait, then look again.
+- Quizzes, forms and settings: choose each answer once, then move on to the next question. A selected radio button or checkbox is a small change; check it in the screenshot (zoom_screen if unsure) instead of clicking a different option. Never switch an answer back and forth.
 - An action had no visible effect: never repeat it unchanged. Use the element id, zoom_screen, a keyboard alternative, or a double-click.
 - Stop and explain in your final reply ONLY for what you must not do alone: passwords and logins, payments, CAPTCHAs, 2FA codes, or a choice only the user can make.
 
@@ -376,8 +381,10 @@ async function readEnvironment(): Promise<UiSnapshot | null> {
 
 /** Actions whose success should visibly change the screen; used for the no-effect check. */
 const VISIBLE_EFFECT_TOOLS = new Set(["click", "click_element", "drag", "type_text", "paste_text"]);
-/** Below this changed-pixel share of the thumbnail, an action is treated as having done nothing. */
-const NO_EFFECT_THRESHOLD = 0.0003;
+/** Below this changed share of the 192-wide thumbnail (about one cell in 20k), an action is
+ * treated as having done nothing. Any higher and selecting a radio button or checkbox, a change of
+ * only a few cells, was reported as a miss, so the model kept switching to another option. */
+const NO_EFFECT_THRESHOLD = 0.00004;
 
 export async function askAssistant(prompt: string): Promise<string> {
   activeAbortController?.abort();
@@ -464,7 +471,7 @@ export async function askAssistant(prompt: string): Promise<string> {
   const performCheckpointRecovery = async (reason: string): Promise<boolean> => {
     journal.recoveryCycles += 1;
     consecutiveRecoveryCycles += 1;
-    if (consecutiveRecoveryCycles > MAX_RECOVERY_CYCLES) {
+    if (consecutiveRecoveryCycles > MAX_RECOVERY_CYCLES || journal.recoveryCycles > MAX_TOTAL_RECOVERIES) {
       return false;
     }
     const elapsed = formatElapsed(Date.now() - startedAt);
@@ -831,8 +838,8 @@ export async function askAssistant(prompt: string): Promise<string> {
           messages.push({
             role: "user",
             content: [
-              "[mimo check] The screen did not visibly change after your last actions, so they most likely missed or were ignored.",
-              "Do not repeat them unchanged: use click_element with an id from the Environment list, zoom_screen to aim precisely, a keyboard alternative, or check whether the window needs focus or a dialog is in the way.",
+              "[mimo check] The screen did not visibly change after your last actions, so they may have missed.",
+              "First check the screenshot (zoom_screen if the target is small): if the action did take effect, carry on. If it missed, do not repeat it unchanged: use click_element with an id from the Environment list, zoom_screen to aim precisely, a keyboard alternative, or check whether the window needs focus or a dialog is in the way.",
             ].join(" "),
           });
           if (noEffectStreak >= 2) batchHadFailure = true;
@@ -863,7 +870,7 @@ export async function askAssistant(prompt: string): Promise<string> {
         messages.push({
           role: "user",
           content:
-            "Recovery hint: you repeated the same area or action. Check the red crosshair in the screenshot—if it is off-target, shift x/y toward the exact button center using the grid lines, or try a keyboard shortcut (Enter/Tab/Escape).",
+            "Recovery hint: you repeated the same area or action, or went back and forth between two. If you were choosing between options, the earlier choice stands: keep it and move on. Otherwise check the red crosshair in the screenshot—if it is off-target, shift x/y toward the exact button center using the grid lines, or try a keyboard shortcut (Enter/Tab/Escape).",
         });
       } else if (!batchStoppedEarly && stallLevel === TIER2_RECOVERY_THRESHOLD) {
         const fresh = await captureScreen().catch(() => null);
