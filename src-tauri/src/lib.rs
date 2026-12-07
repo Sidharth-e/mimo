@@ -1,4 +1,5 @@
 mod assistant;
+mod ax;
 mod control;
 mod credentials;
 mod idle;
@@ -93,6 +94,10 @@ pub fn run() {
             assistant::perform_action,
             assistant::resume_actions,
             assistant::wait_screen_stable,
+            assistant::screen_baseline,
+            assistant::screen_change,
+            assistant::ui_snapshot,
+            assistant::window_control,
             assistant::read_clipboard,
             assistant::set_interactive,
             assistant::set_hit_testing,

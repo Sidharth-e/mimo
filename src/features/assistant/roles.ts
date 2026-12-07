@@ -120,7 +120,9 @@ const PLANNER_PROMPT = [
   "You are the planner for mimo, an agent that operates the user's computer with mouse, keyboard, apps and URLs.",
   `Break the user's goal into 2-${MAX_PLAN_STEPS} short, concrete, verifiable steps, in order. Each step is one visible outcome (e.g. "Safari shows the Tauri releases page"), not a mouse movement.`,
   "Prefer direct routes: open_url for websites, open_app for apps, keyboard shortcuts over menus.",
-  "Use the screenshot, if attached, to skip steps that are already done.",
+  "Include the setup a careful person would do without being told: bring the right app to the front, restore or enlarge its window if it is minimized or small, dismiss anything covering the target, and scroll to content that is out of view. The user's request is the goal, not a complete recipe; fill in the obvious steps.",
+  "Do not plan steps that need the user's secrets or decisions (passwords, payments, 2FA); end the plan before them.",
+  "Use the screenshot and the window state, if given, to skip steps that are already done.",
   UNTRUSTED,
   'Reply with JSON only: {"steps": ["...", "..."]}',
 ].join(" ");
@@ -129,10 +131,11 @@ export async function planGoal(
   goal: string,
   capture: ScreenCapture | null,
   signal: AbortSignal,
+  windowState?: string,
 ): Promise<string[]> {
   const content = await callRole("planner", {
     system: PLANNER_PROMPT,
-    user: `Goal: ${goal}`,
+    user: windowState ? `Goal: ${goal}\nCurrent state: ${windowState}` : `Goal: ${goal}`,
     images: capture ? [capture.imageBase64] : undefined,
     signal,
   });
@@ -172,12 +175,43 @@ export async function verifyGoal(args: {
   return content ? parseJudgeReply(content) : null;
 }
 
+const STEP_JUDGE_PROMPT = [
+  "You are the step checker for mimo, a desktop agent working through a plan.",
+  "Decide from the attached current screenshot whether ONE plan step has visibly taken effect. The agent's evidence is a claim, not proof; only the screen counts.",
+  "Be practical: if the screen is consistent with the step being done, accept it. Reject only when the screen shows it is not done (wrong page, dialog still open, field still empty, error shown).",
+  UNTRUSTED,
+  'Reply with JSON only: {"achieved": true|false, "missing": "..."}',
+].join(" ");
+
+/** Per-step validation: the judge checks one plan step before `complete_step` may tick it. */
+export async function verifyStep(args: {
+  goal: string;
+  step: string;
+  evidence: string;
+  capture: ScreenCapture | null;
+  signal: AbortSignal;
+}): Promise<JudgeVerdict | null> {
+  if (!args.capture) return null;
+  const content = await callRole(
+    "judge",
+    {
+      system: STEP_JUDGE_PROMPT,
+      user: `Overall goal: ${args.goal}\nStep to check: ${args.step}\nAgent's evidence: ${args.evidence.slice(0, 300) || "(none)"}`,
+      images: [args.capture.imageBase64],
+      signal: args.signal,
+    },
+    // A slow second opinion is worse than none here: without a verdict the step is accepted.
+    { fallbackToActor: false },
+  );
+  return content ? parseJudgeReply(content) : null;
+}
+
 // ---- recovery ----------------------------------------------------------------------------------
 
 const RECOVERY_PROMPT = [
   "You are the recovery specialist for mimo, a desktop agent that is stuck.",
   "From the goal, the recent actions and errors, and the attached current screenshot, diagnose in one sentence why progress stalled (dialog in the way, wrong app focused, missed target, page still loading…).",
-  "Then give 1-4 remaining steps that take a DIFFERENT route than the failing one: keyboard shortcuts, Escape to dismiss, refocusing the app, a direct URL, scrolling to reveal the target.",
+  "Then give 1-4 remaining steps that take a DIFFERENT route than the failing one: keyboard shortcuts, Escape to dismiss, refocusing the app, maximizing a small window, a direct URL, scrolling to reveal the target, or clicking a control by its accessibility label instead of by coordinates.",
   UNTRUSTED,
   'Reply with JSON only: {"diagnosis": "...", "steps": ["...", "..."]}',
 ].join(" ");
@@ -190,6 +224,7 @@ export async function adviseRecovery(args: {
   recentErrors: string[];
   capture: ScreenCapture | null;
   signal: AbortSignal;
+  windowState?: string;
 }): Promise<RecoveryAdvice | null> {
   const content = await callRole("recovery", {
     system: RECOVERY_PROMPT,
@@ -199,6 +234,7 @@ export async function adviseRecovery(args: {
       `Plan:\n${planLines(args.plan)}`,
       `Recent actions: ${args.recentActions.slice(-8).join(" -> ") || "(none)"}`,
       `Recent errors: ${args.recentErrors.slice(-4).join(" | ") || "(none)"}`,
+      ...(args.windowState ? [`Window: ${args.windowState}`] : []),
     ].join("\n"),
     images: args.capture ? [args.capture.imageBase64] : undefined,
     signal: args.signal,

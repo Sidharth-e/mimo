@@ -265,6 +265,12 @@ export function actionVerb(name: string, args: Record<string, unknown>): string 
       if (args.button === "right") return "Right-clicking";
       return "Clicking";
     }
+    case "click_element":
+      return "Clicking";
+    case "find_on_screen":
+      return "Searching";
+    case "window_control":
+      return "Arranging window";
     case "move_mouse":
       return "Hovering";
     case "drag":

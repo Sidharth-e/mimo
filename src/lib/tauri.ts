@@ -7,6 +7,8 @@ import {
   type GridPoint,
   type ScreenCapture,
   type SystemStats,
+  uiSnapshotSchema,
+  type UiSnapshot,
 } from "./schemas";
 
 export type OverlayAction =
@@ -66,6 +68,27 @@ export function performAction(action: OverlayAction): Promise<void> {
 /** Resolves once the screen has stopped changing (or `maxMs` passes); true if it settled. */
 export async function waitScreenStable(maxMs: number): Promise<boolean> {
   return z.boolean().parse(await invoke("wait_screen_stable", { maxMs }));
+}
+
+/** Remembers the current screen for `screenChange`. */
+export function screenBaseline(): Promise<void> {
+  return invoke("screen_baseline");
+}
+
+/** Fraction (0-1) of the screen that changed since `screenBaseline`. */
+export async function screenChange(): Promise<number> {
+  return z.number().parse(await invoke("screen_change"));
+}
+
+/** The frontmost app, its window and its controls, from the Accessibility tree. */
+export async function uiSnapshot(): Promise<UiSnapshot> {
+  return uiSnapshotSchema.parse(await invoke("ui_snapshot"));
+}
+
+export type WindowAction = "maximize" | "restore" | "focus";
+
+export async function windowControl(action: WindowAction): Promise<string> {
+  return z.string().parse(await invoke("window_control", { action }));
 }
 
 export async function readClipboard(): Promise<string> {

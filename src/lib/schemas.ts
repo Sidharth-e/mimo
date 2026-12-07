@@ -36,3 +36,38 @@ export const ollamaChatResponseSchema = z.object({
   }),
 });
 export type OllamaChatResponse = z.infer<typeof ollamaChatResponseSchema>;
+
+export const gridRectSchema = z.object({ x0: z.number(), y0: z.number(), x1: z.number(), y1: z.number() });
+export type GridRect = z.infer<typeof gridRectSchema>;
+
+export const uiElementSchema = z.object({
+  role: z.string(),
+  label: z.string(),
+  rect: gridRectSchema,
+  visible: z.boolean(),
+  scrollHint: z.enum(["up", "down", "left", "right"]).nullable(),
+  scrollArea: z.number().nullable(),
+  enabled: z.boolean(),
+  focused: z.boolean(),
+});
+export type UiElement = z.infer<typeof uiElementSchema>;
+
+export const uiSnapshotSchema = z.object({
+  trusted: z.boolean(),
+  app: z.string(),
+  pid: z.number(),
+  window: z
+    .object({
+      title: z.string(),
+      rect: gridRectSchema,
+      minimized: z.boolean(),
+      fullscreen: z.boolean(),
+      coverage: z.number(),
+    })
+    .nullable(),
+  minimizedWindows: z.number(),
+  elements: z.array(uiElementSchema),
+  scrollAreas: z.array(gridRectSchema),
+  truncated: z.boolean(),
+});
+export type UiSnapshot = z.infer<typeof uiSnapshotSchema>;

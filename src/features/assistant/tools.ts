@@ -4,11 +4,26 @@ import {
   captureScreen,
   performAction,
   readClipboard,
+  screenBaseline,
+  screenChange,
   setInteractive,
+  uiSnapshot,
   waitScreenStable,
+  windowControl,
   type OverlayAction,
 } from "../../lib/tauri";
+import type { UiElement, UiSnapshot } from "../../lib/schemas";
+import {
+  elementId,
+  findElements,
+  matchElement,
+  parseElementId,
+  rectCenter,
+  scrollAmountToward,
+  scrollPoint,
+} from "./environment";
 import { actionVerb, completePlanStep } from "./harness";
+import { verifyStep } from "./roles";
 import { useAssistantStore, type ApprovalDecision, type PendingStep } from "./store";
 
 const gridCoord = z.coerce.number().min(0).max(1000);
@@ -62,6 +77,20 @@ const scrollSchema = z.object({
   direction: z.enum(["up", "down", "left", "right"]).optional(),
   x: gridCoord.optional(),
   y: gridCoord.optional(),
+});
+const windowControlSchema = z.object({
+  action: z.enum(["maximize", "restore", "focus"]),
+});
+const clickElementSchema = z.object({
+  id: z.union([z.string(), z.number()]),
+  button: z.enum(["left", "right", "middle"]).optional(),
+  clicks: z.coerce.number().int().min(1).max(3).optional(),
+  reason: z.string().optional(),
+  important: z.boolean().optional(),
+});
+const findOnScreenSchema = z.object({
+  text: z.string().min(1).max(120),
+  scroll: z.boolean().optional(),
 });
 const waitSchema = z.object({
   ms: z.coerce.number().min(100).max(30_000).default(1000),
@@ -186,6 +215,87 @@ const pointParams = {
   required: ["x", "y"],
 };
 
+// ---- run context and element registry -----------------------------------------------------------
+
+/**
+ * What the tools need to know about the run: the goal (for the step checker) and the controls the
+ * model has been shown. `e` ids come from the turn's control list and are reset every round;
+ * `f` ids are handed out by `find_on_screen` and live until the next round.
+ */
+const runContext = {
+  goal: "",
+  elements: new Map<string, UiElement>(),
+  nextFoundId: 1,
+  /** Whether plan steps must pass the judge before `complete_step` ticks them. */
+  verifySteps: true,
+};
+
+export function beginToolRun(goal: string) {
+  runContext.goal = goal;
+  runContext.elements.clear();
+  runContext.nextFoundId = 1;
+}
+
+/** Registers the snapshot the model is shown this round; its `e` ids are the ones it will use. */
+export function setRoundSnapshot(snap: UiSnapshot | null) {
+  runContext.elements.clear();
+  runContext.nextFoundId = 1;
+  snap?.elements.forEach((el, index) => runContext.elements.set(elementId(index), el));
+}
+
+function registerFound(el: UiElement): string {
+  const id = `f${runContext.nextFoundId}`;
+  runContext.nextFoundId += 1;
+  runContext.elements.set(id, el);
+  return id;
+}
+
+async function freshSnapshot(): Promise<UiSnapshot | null> {
+  try {
+    return await uiSnapshot();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scrolls `target` into view if it sits outside its scroll area's viewport, re-reading the
+ * Accessibility tree after each scroll. Returns the element as it is now (visible or not), or
+ * `null` when it can no longer be found.
+ */
+async function scrollIntoView(
+  target: UiElement,
+  signal?: AbortSignal,
+): Promise<{ el: UiElement; scrolled: number } | null> {
+  let snap = await freshSnapshot();
+  let current = snap ? (matchElement(snap, target)?.el ?? null) : target;
+  let scrolled = 0;
+  for (let attempt = 0; attempt < 8 && snap && current && !current.visible && current.scrollHint; attempt += 1) {
+    if (signal?.aborted) return null;
+    const viewport = current.scrollArea !== null ? snap.scrollAreas[current.scrollArea] : undefined;
+    const at = scrollPoint(snap, current.scrollArea);
+    const amount = scrollAmountToward(current, viewport);
+    if (at) cue("scroll", { direction: current.scrollHint }, { x: at.x, y: at.y, clicking: false, label: "bringing target into view" });
+    await performAction({ type: "scroll", amount, direction: current.scrollHint, x: at?.x, y: at?.y });
+    scrolled += amount;
+    await delay(220, signal);
+    const before = current;
+    snap = await freshSnapshot();
+    current = snap ? (matchElement(snap, target)?.el ?? null) : null;
+    // The element did not move: this area does not scroll that way (or it is at its end).
+    const moved =
+      current && Math.abs(current.rect.y0 - before.rect.y0) + Math.abs(current.rect.x0 - before.rect.x0) >= 2;
+    if (current && !current.visible && !moved) {
+      break;
+    }
+  }
+  return current ? { el: current, scrolled } : null;
+}
+
+function describeEl(el: UiElement): string {
+  return `${el.role}${el.label ? ` "${el.label}"` : ""}`;
+}
+
 function settleBudgetFor(action: OverlayAction): number {
   return action.type === "open_app" || action.type === "open_url"
     ? LAUNCH_SETTLE_MAX_MS
@@ -240,10 +350,14 @@ async function act(action: OverlayAction, opts: RunToolOptions): Promise<ToolOut
     await delay(BATCH_STEP_DELAY_MS, opts.signal);
     return { result: "action executed (batched; final screenshot will follow)" };
   }
+  return settleAndCapture(opts, settleBudgetFor(action));
+}
+
+async function settleAndCapture(opts: RunToolOptions, budgetMs: number, prefix = "ok"): Promise<ToolOutcome> {
   await delay(MIN_SETTLE_MS, opts.signal);
   let settled = true;
   try {
-    settled = await waitScreenStable(settleBudgetFor(action));
+    settled = await waitScreenStable(budgetMs);
   } catch {
     await delay(200, opts.signal);
   }
@@ -256,11 +370,11 @@ async function act(action: OverlayAction, opts: RunToolOptions): Promise<ToolOut
       ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
       : "mouse position unknown";
     return {
-      result: `ok (${cursor}${settled ? "" : "; screen was still changing, it may still be loading"})`,
+      result: `${prefix} (${cursor}${settled ? "" : "; screen was still changing, it may still be loading"})`,
       images: [capture.imageBase64],
     };
   } catch {
-    return { result: "action executed" };
+    return { result: prefix === "ok" ? "action executed" : prefix };
   }
 }
 
@@ -582,7 +696,7 @@ const tools: ToolDefinition[] = [
     },
     controlsComputer: false,
     describe: (args) => `Complete step ${completeStepSchema.parse(args).step}`,
-    run: async (args) => {
+    run: async (args, opts) => {
       const parsed = completeStepSchema.parse(args);
       const store = useAssistantStore.getState();
       if (store.plan.length === 0) {
@@ -590,6 +704,24 @@ const tools: ToolDefinition[] = [
       }
       if (parsed.step > store.plan.length) {
         return { result: `no step ${parsed.step}; the plan has ${store.plan.length} steps`, failed: true };
+      }
+      // Per-step validation: a separate judge looks at the screen before the step is ticked, so a
+      // wrong "done" is caught here instead of at the very end of the run.
+      if (!parsed.skipped && runContext.verifySteps && opts.signal) {
+        const capture = await captureScreen().catch(() => null);
+        const verdict = await verifyStep({
+          goal: runContext.goal,
+          step: store.plan[parsed.step - 1].title,
+          evidence: parsed.evidence ?? "",
+          capture,
+          signal: opts.signal,
+        });
+        if (verdict && !verdict.achieved) {
+          return {
+            result: `step ${parsed.step} NOT accepted: the checker sees it is not done yet (${verdict.missing || "no visible effect"}). Fix that, then call complete_step again.`,
+            ...(capture ? { images: [capture.imageBase64] } : {}),
+          };
+        }
       }
       const plan = completePlanStep(
         store.plan,
@@ -642,6 +774,150 @@ const tools: ToolDefinition[] = [
         },
         opts,
       );
+    },
+  },
+  {
+    name: "click_element",
+    description:
+      "Click a control from the Environment list by its id (e.g. \"e12\", or an \"f\" id from find_on_screen). Preferred over click whenever the target is listed: it clicks the exact center and, if the control is scrolled out of view, scrolls it into view first.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "Element id from the Environment list, e.g. e12" },
+        button: { type: "string", enum: ["left", "right", "middle"] },
+        clicks: { type: "number", description: "1 (default), 2 (double) or 3 (triple)" },
+        reason: { type: "string", description: "Short label of what is being clicked" },
+        important: {
+          type: "boolean",
+          description: "Set true ONLY if this click deletes, removes, closes, quits, saves, or overwrites something important",
+        },
+      },
+      required: ["id"],
+    },
+    controlsComputer: true,
+    describe: (args) => {
+      const parsed = clickElementSchema.parse(args);
+      const id = parseElementId(parsed.id);
+      const el = id ? runContext.elements.get(id) : undefined;
+      const what = el ? describeEl(el) : `element ${String(parsed.id)}`;
+      return parsed.reason ? `Click ${what} — ${parsed.reason}` : `Click ${what}`;
+    },
+    run: async (args, opts) => {
+      const parsed = clickElementSchema.parse(args);
+      const id = parseElementId(parsed.id);
+      const known = id ? runContext.elements.get(id) : undefined;
+      if (!known) {
+        return {
+          result: `unknown element id ${String(parsed.id)}: ids change every turn, use one from the current Environment list or find_on_screen, or click by coordinates`,
+          failed: true,
+        };
+      }
+      const resolved = known.visible ? { el: known, scrolled: 0 } : await scrollIntoView(known, opts.signal);
+      if (opts.signal?.aborted) return { result: "stopped" };
+      if (!resolved) {
+        return { result: `${describeEl(known)} is no longer on screen; look at the new screenshot`, failed: true };
+      }
+      if (!resolved.el.visible) {
+        return {
+          ...(await settleAndCapture(opts, ACTION_SETTLE_MAX_MS, `could not scroll ${describeEl(known)} into view`)),
+          failed: true,
+        };
+      }
+      if (!resolved.el.enabled) {
+        return { result: `${describeEl(resolved.el)} is disabled; something else must happen first (fill required fields, select an item…)`, failed: true };
+      }
+      const { x, y } = rectCenter(resolved.el.rect);
+      cue("click", args, { x, y, clicking: true, label: parsed.reason ?? resolved.el.label });
+      const outcome = await act({ type: "click", x, y, button: parsed.button, clicks: parsed.clicks }, opts);
+      const scrolled = resolved.scrolled ? `scrolled it into view, then ` : "";
+      return { ...outcome, result: `${scrolled}clicked ${describeEl(resolved.el)} at (${x}, ${y}): ${outcome.result}` };
+    },
+  },
+  {
+    name: "find_on_screen",
+    description:
+      "Find a control or text by its words in the frontmost window, including content scrolled out of view. If it is hidden in a scroll area it is scrolled into view; if it is not loaded yet the page is scrolled down until it appears or the end is reached. Returns ids usable with click_element.",
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Words on the control or text to find, e.g. 'Add to cart'" },
+        scroll: { type: "boolean", description: "Scroll to search beyond the visible area (default true)" },
+      },
+      required: ["text"],
+    },
+    controlsComputer: true,
+    describe: (args) => `Find "${findOnScreenSchema.parse(args).text}"`,
+    run: async (args, opts) => {
+      const { text, scroll = true } = findOnScreenSchema.parse(args);
+      let snap = await freshSnapshot();
+      if (!snap?.trusted) {
+        return { result: "the control list is unavailable (no Accessibility permission); search the screenshot instead", failed: true };
+      }
+      const report = (matches: { el: UiElement }[], note: string) => {
+        const lines = matches.slice(0, 6).map(({ el }) => {
+          const c = rectCenter(el.rect);
+          const where = el.visible ? `@(${c.x},${c.y})` : `off-screen, scroll ${el.scrollHint ?? "?"}`;
+          return `[${registerFound(el)}] ${describeEl(el)} ${where}`;
+        });
+        return `${note}\n${lines.join("\n")}`;
+      };
+
+      let matches = findElements(snap, text);
+      const visible = matches.filter(({ el }) => el.visible);
+      if (visible.length > 0) {
+        return { result: report(visible, `found ${visible.length} visible match(es):`) };
+      }
+      if (matches.length > 0 && scroll) {
+        const revealed = await scrollIntoView(matches[0].el, opts.signal);
+        if (revealed?.el.visible) {
+          const outcome = await settleAndCapture(opts, ACTION_SETTLE_MAX_MS, "scrolled it into view");
+          return { ...outcome, result: `${report([revealed], "found it:")}\n${outcome.result}` };
+        }
+      }
+      if (!scroll) {
+        return { result: matches.length ? report(matches, "found only off-screen matches:") : `"${text}" is not in the window's control list; check the screenshot` };
+      }
+      // Not in the tree yet (lazy-loaded page or list): page down until it shows up or the screen stops moving.
+      const at = scrollPoint(snap, null);
+      for (let page = 0; page < 8; page += 1) {
+        if (opts.signal?.aborted) return { result: "stopped" };
+        await screenBaseline().catch(() => undefined);
+        if (at) cue("scroll", { direction: "down" }, { x: at.x, y: at.y, clicking: false, label: `looking for ${text}` });
+        await performAction({ type: "scroll", amount: 8, direction: "down", x: at?.x, y: at?.y });
+        await delay(300, opts.signal);
+        const moved = await screenChange().catch(() => 1);
+        snap = await freshSnapshot();
+        matches = snap ? findElements(snap, text) : [];
+        const shown = matches.filter(({ el }) => el.visible);
+        if (shown.length > 0) {
+          const outcome = await settleAndCapture(opts, ACTION_SETTLE_MAX_MS, `found after scrolling ${page + 1} page(s)`);
+          return { ...outcome, result: `${report(shown, "found:")}\n${outcome.result}` };
+        }
+        if (moved < 0.003) break; // reached the end: nothing moved
+      }
+      const outcome = await settleAndCapture(opts, ACTION_SETTLE_MAX_MS, `"${text}" was not found, even after scrolling to the end`);
+      return { ...outcome, failed: true };
+    },
+  },
+  {
+    name: "window_control",
+    description:
+      "Manage the frontmost app's window: maximize (fill the screen so targets are big and nothing is cut off), restore (bring back a window minimized to the Dock) or focus (raise it above other windows).",
+    parameters: {
+      type: "object",
+      properties: { action: { type: "string", enum: ["maximize", "restore", "focus"] } },
+      required: ["action"],
+    },
+    controlsComputer: true,
+    describe: (args) => {
+      const { action } = windowControlSchema.parse(args);
+      return action === "maximize" ? "Maximize the window" : action === "restore" ? "Restore the minimized window" : "Focus the window";
+    },
+    run: async (args, opts) => {
+      const { action } = windowControlSchema.parse(args);
+      cue("window_control", args, { clicking: false, label: action });
+      const message = await windowControl(action);
+      return settleAndCapture(opts, ACTION_SETTLE_MAX_MS, message);
     },
   },
   {

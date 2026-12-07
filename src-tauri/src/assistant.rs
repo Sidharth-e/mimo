@@ -550,6 +550,63 @@ pub async fn wait_screen_stable(max_ms: Option<u64>) -> Result<bool, String> {
     .map_err(|error| error.to_string())?
 }
 
+/// The thumbnail taken by `screen_baseline`, compared against by `screen_change`.
+static BASELINE: std::sync::Mutex<Option<(u32, u32, Vec<u8>)>> = std::sync::Mutex::new(None);
+
+/// Remembers the current screen so `screen_change` can tell whether a batch of actions did
+/// anything visible. Kept in Rust so the thumbnail never crosses the IPC bridge.
+#[tauri::command]
+pub async fn screen_baseline() -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let thumb = primary_thumbnail()?;
+        *BASELINE.lock().map_err(|e| e.to_string())? = Some(thumb);
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// Fraction of the screen that changed since `screen_baseline` (1.0 when there is none).
+#[tauri::command]
+pub async fn screen_change() -> Result<f64, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let after = primary_thumbnail()?;
+        let guard = BASELINE.lock().map_err(|e| e.to_string())?;
+        Ok(guard
+            .as_ref()
+            .map_or(1.0, |before| thumbnail_diff_ratio(before, &after)))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn ui_snapshot() -> Result<crate::ax::UiSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(crate::ax::snapshot)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// `maximize`, `restore` (un-minimize) or `focus` the frontmost app's window.
+#[tauri::command]
+pub async fn window_control(app: AppHandle, action: String) -> Result<String, String> {
+    // The work area (screen minus menu bar and Dock), in points, so a maximized window is not
+    // hidden behind the Dock.
+    let work_area = app.primary_monitor().ok().flatten().map(|m| {
+        let scale = m.scale_factor().max(0.1);
+        let area = m.work_area();
+        (
+            f64::from(area.position.x) / scale,
+            f64::from(area.position.y) / scale,
+            f64::from(area.size.width) / scale,
+            f64::from(area.size.height) / scale,
+        )
+    });
+    tauri::async_runtime::spawn_blocking(move || crate::ax::window_control(&action, work_area))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn read_clipboard() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(|| {
