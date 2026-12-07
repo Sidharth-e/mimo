@@ -34,7 +34,10 @@ ANIMATIONS = {
     # Rests on its last frame, the deepest droop: the hot-machine slump holds it.
     "slump": ("slump", [0, 1, 2, 3, 4], 1220, 1),
     "waiting": ("waiting", [0, 1, 2, 3, 4], 1300, None),
-    "working": ("working", [0, 1, 2, 3, 4], 700, None),
+    # Typing on a laptop: the base frame with a laptop added (edit_image_pixen), then animated.
+    # Frame 6 repeats frame 0, so the loop stops at 5. (frames/working/ is the older,
+    # laptop-less version, kept in case you want it back.)
+    "working": ("laptop", [0, 1, 2, 3, 4, 5], 900, None),
     "thinking": ("thinking", [0, 1, 2, 3, 4], 1500, None),
     "celebrate": ("celebrate", [0, 1, 2, 3, 4, 5, 6], 1100, 1),
     # Frames 0-1 are still falling asleep; the loop is the eyes-closed breathing.

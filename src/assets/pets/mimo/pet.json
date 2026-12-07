@@ -13,7 +13,7 @@
     "alert": {"row": 3, "frames": 5, "loopMs": 750, "iterations": 1},
     "slump": {"row": 4, "frames": 5, "loopMs": 1220, "iterations": 1},
     "waiting": {"row": 5, "frames": 5, "loopMs": 1300},
-    "working": {"row": 6, "frames": 5, "loopMs": 700},
+    "working": {"row": 6, "frames": 6, "loopMs": 900},
     "thinking": {"row": 7, "frames": 5, "loopMs": 1500},
     "celebrate": {"row": 8, "frames": 7, "loopMs": 1100, "iterations": 1},
     "sleep": {"row": 9, "frames": 4, "loopMs": 2400},
