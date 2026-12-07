@@ -2,7 +2,6 @@ import { ZodError } from "zod";
 import { OllamaApiError, ollamaClient } from "../../lib/api";
 import { ollamaChatResponseSchema, type ScreenCapture } from "../../lib/schemas";
 import { captureScreen, resumeActions } from "../../lib/tauri";
-import { useSettingsStore } from "./settings";
 import {
   createPlan,
   detectProgressingCycleAbort,
@@ -73,6 +72,9 @@ const SYSTEM_PROMPT = [
 ].join(" ");
 
 let activeAbortController: AbortController | null = null;
+// Fixed on purpose: the agent needs a vision + tool-calling model and its prompts are tuned for this one.
+const MODEL = "minimax-m3.1-flash:cloud";
+
 const modelsWithoutThinkParam = new Set<string>();
 
 export function stopActiveAgentRun() {
@@ -398,7 +400,7 @@ export async function askAssistant(prompt: string): Promise<string> {
   }
 
   const store = useAssistantStore.getState();
-  const model = useSettingsStore.getState().model;
+  const model = MODEL;
   store.beginRun();
   // Bring the agent's own cursor up where the user's mouse is, so the first move glides from
   // there and the user sees who is in control from the start.

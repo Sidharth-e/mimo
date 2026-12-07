@@ -111,8 +111,8 @@ there is no equivalent, so real FPS is Windows-only by necessity and should be g
 screen, point at things with its own cursor, answer in a speech bubble, and, after you approve
 each action in a dialog, click, type, press shortcuts, scroll and open URLs or apps.
 
-Press `Alt+Space`; on first run the settings panel asks for your Ollama API key and model
-(default `qwen3-vl:235b`). The key is stored in the OS keychain, never in a file or env var;
+Press `Alt+Space`; on first run the settings panel asks for your Ollama API key. The model is fixed
+(`qwen3-vl:235b`, set in `agent.ts`). The key is stored in a user-only (0600) file in the app config dir, not the OS keychain (which re-prompted for your password on every dev rebuild);
 the gear button reopens settings.
 
 macOS needs **Screen Recording** (screenshots) and **Accessibility** (input control) granted to

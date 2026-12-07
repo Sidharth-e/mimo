@@ -1,5 +1,4 @@
 import { useState, type FormEvent } from "react";
-import { useSettingsStore } from "./settings";
 import { useAssistantStore } from "./store";
 import { useClearApiKey, useHasApiKey, useSaveApiKey } from "./useApiKey";
 
@@ -7,15 +6,11 @@ export function SettingsPanel() {
   const { data: hasKey } = useHasApiKey();
   const save = useSaveApiKey();
   const clear = useClearApiKey();
-  const model = useSettingsStore((state) => state.model);
-  const setModel = useSettingsStore((state) => state.setModel);
   const setSettingsOpen = useAssistantStore((state) => state.setSettingsOpen);
   const [key, setKey] = useState("");
-  const [modelDraft, setModelDraft] = useState(model);
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    setModel(modelDraft);
     if (key.trim()) {
       await save.mutateAsync(key);
       setKey("");
@@ -34,7 +29,7 @@ export function SettingsPanel() {
 
       <div className="flex flex-col gap-1">
         <label htmlFor="ollama-key" className="label-caption">
-          Ollama API key {hasKey ? "(saved in your system keychain)" : ""}
+          Ollama API key {hasKey ? "(saved)" : ""}
         </label>
         <input
           id="ollama-key"
@@ -42,20 +37,6 @@ export function SettingsPanel() {
           value={key}
           onChange={(event) => setKey(event.target.value)}
           placeholder={hasKey ? "Enter a new key to replace the saved one" : "Paste your key"}
-          autoComplete="off"
-          spellCheck={false}
-          className="field"
-        />
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <label htmlFor="ollama-model" className="label-caption">
-          Model (must support vision and tools)
-        </label>
-        <input
-          id="ollama-model"
-          value={modelDraft}
-          onChange={(event) => setModelDraft(event.target.value)}
           autoComplete="off"
           spellCheck={false}
           className="field"
