@@ -27,6 +27,16 @@ export type PetInput = {
    * way; the caller holds this for the length of the wake animation.
    */
   waking?: boolean;
+  /**
+   * The user's reaction animation — `petted` or `tickled` — while it plays. The caller clears it
+   * when it ends; it is not a one-shot through `suppress`, because a second click must be able to
+   * play it again straight away.
+   */
+  reaction?: string | null;
+  /** The cursor is over the pet: it stops and looks at the user. */
+  hovered?: boolean;
+  /** A random play animation while the pet is at rest; the caller clears it when it ends. */
+  playing?: string | null;
   /** A one-shot that has already played and must not replay. */
   suppress?: string | null;
 };
@@ -42,6 +52,7 @@ export function resolvePetAnimation(input: PetInput): PetChoice {
   // Not a one-shot: the caller's timer, not `suppress`, ends it, and the row rests on its last,
   // awake frame if the timer outlasts it.
   if (input.waking) return { name: "wake", oneShot: false };
+  if (input.reaction) return { name: input.reaction, oneShot: false };
   if (input.celebrating) return { name: "celebrate", oneShot: true };
   if (input.talking && spent !== "greet") return { name: "greet", oneShot: true };
   if (input.activity === "error" && spent !== "slump") return { name: "slump", oneShot: true };
@@ -54,8 +65,12 @@ export function resolvePetAnimation(input: PetInput): PetChoice {
   ) {
     return { name: "alert", oneShot: true };
   }
+  // Hovered, the pet is held still by the caller, so this sits above travelling only for the one
+  // render a leg might still be finishing on. The `waiting` row is the look-at-the-viewer pose.
+  if (input.hovered) return { name: "waiting", oneShot: false };
   if (input.travelling) return { name: "run", oneShot: false };
   if (input.asleep) return { name: "sleep", oneShot: false };
+  if (input.playing) return { name: input.playing, oneShot: false };
   return { name: "idle", oneShot: false };
 }
 

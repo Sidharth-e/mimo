@@ -162,6 +162,29 @@ describe("one-shots fall through once they have played", () => {
     expect(resolvePetAnimation({ ...calm, waking: true, hasPending: true }).name).toBe("waiting");
   });
 
+  it("plays the user's reaction over everything idle-ish, and replays on demand", () => {
+    expect(resolvePetAnimation({ ...calm, reaction: "petted" })).toEqual({ name: "petted", oneShot: false });
+    expect(resolvePetAnimation({ ...calm, reaction: "tickled", talking: true }).name).toBe("tickled");
+    // `suppress` cannot swallow a second pat: the caller, not the ladder, ends a reaction.
+    expect(resolvePetAnimation({ ...calm, reaction: "petted", suppress: "petted" }).name).toBe("petted");
+  });
+
+  it("keeps a running task above a pat", () => {
+    expect(resolvePetAnimation({ ...calm, activity: "acting", reaction: "petted" }).name).toBe("working");
+  });
+
+  it("looks at the user while hovered", () => {
+    expect(resolvePetAnimation({ ...calm, hovered: true }).name).toBe("waiting");
+    expect(resolvePetAnimation({ ...calm, hovered: true, travelling: true }).name).toBe("waiting");
+  });
+
+  it("plays only when nothing else wants the pet", () => {
+    expect(resolvePetAnimation({ ...calm, playing: "playLoop" }).name).toBe("playLoop");
+    expect(resolvePetAnimation({ ...calm, playing: "playLoop", travelling: true }).name).toBe("run");
+    expect(resolvePetAnimation({ ...calm, playing: "playLoop", asleep: true }).name).toBe("sleep");
+    expect(resolvePetAnimation({ ...calm, playing: "playLoop", talking: true }).name).toBe("greet");
+  });
+
   it("finishes a flight before it sleeps", () => {
     expect(resolvePetAnimation({ ...calm, asleep: true, travelling: true }).name).toBe("run");
   });

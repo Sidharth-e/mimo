@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { fetchCursorPosition, setHitTesting } from "../../lib/tauri";
+import { claimHitTesting } from "../../lib/hitTesting";
+import { fetchCursorPosition } from "../../lib/tauri";
 import { GRID_MAX } from "../pet/locomotion";
 import { useAssistantStore } from "./store";
 
@@ -30,14 +31,14 @@ function useHoverHitTesting(ref: React.RefObject<HTMLElement | null>, active: bo
         !!px && !!box && px.x >= box.left - 4 && px.x <= box.right + 4 && px.y >= box.top - 4 && px.y <= box.bottom + 4;
       if (inside !== on) {
         on = inside;
-        void setHitTesting(inside);
+        claimHitTesting("bubble", inside);
       }
     };
     const id = window.setInterval(() => void tick(), HOVER_POLL_MS);
     return () => {
       cancelled = true;
       window.clearInterval(id);
-      if (on) void setHitTesting(false);
+      if (on) claimHitTesting("bubble", false);
     };
   }, [enabled, ref]);
 }
@@ -239,7 +240,7 @@ export function SpeechBubble({ headroom }: { headroom: number | null }) {
         aria-label="Dismiss"
         onClick={() => {
           setBubble(null);
-          void setHitTesting(false);
+          claimHitTesting("bubble", false);
         }}
         className="absolute top-1.5 right-1.5 inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-primary"
       >

@@ -44,6 +44,15 @@ ANIMATIONS = {
     "sleep": ("sleep", [2, 3, 4, 5], 2400, None),
     # Generated from sleep/5.png pinned to end on the base frame; must fit inside WAKE_HOLD_MS.
     "wake": ("wake", [0, 1, 2, 3, 4, 5, 6], 1400, 1),
+    # Click reactions (Pet.tsx): one pat, or three quick clicks.
+    "petted": ("petted", [0, 1, 2, 3, 4, 5, 6], 1200, 1),
+    "tickled": ("tickled", [0, 1, 2, 3, 4, 5, 6], 1100, 1),
+    # Random play at rest. playLoop's duration must match `.pet-spin` in globals.css, which turns
+    # the whole sprite a full circle over the same tumble; playLoop and playTail were generated
+    # pinned to end on the base frame, so their last frame repeats the first and is dropped.
+    "playLoop": ("playLoop", [0, 1, 2, 3, 4, 5], 1100, 1),
+    "playSwat": ("playSwat", [0, 1, 2, 3, 4, 5, 6], 1200, 1),
+    "playTail": ("playTail", [0, 1, 2, 3, 4, 5], 1300, 1),
 }
 
 

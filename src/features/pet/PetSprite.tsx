@@ -13,12 +13,17 @@ export function usePetStylesheet(pet: PetManifest, spritesheetUrl: string): void
 }
 
 export function PetSprite({
-  pet, animation, flip, onAnimationEnd,
+  pet, animation, flip, onAnimationEnd, onClick,
 }: {
   pet: PetManifest;
   animation: string;
   flip: boolean;
   onAnimationEnd?: () => void;
+  /**
+   * Given only while the pet can be clicked. The rig around it is `pointer-events-none`, so the
+   * sprite opts back in itself — and only then, so it never eats a click meant for the bubble.
+   */
+  onClick?: () => void;
 }) {
   // A pet that does not declare the chosen animation idles instead of sitting frozen on a
   // static frame. The fallback is not about avoiding a blank box — an undeclared id yields a
@@ -36,7 +41,12 @@ export function PetSprite({
     <div
       aria-hidden="true"
       className={`pet-sprite ${animationClassName(resolved)}`}
-      style={{ transform: flip ? "scaleX(-1)" : undefined }}
+      style={{
+        transform: flip ? "scaleX(-1)" : undefined,
+        pointerEvents: onClick ? "auto" : undefined,
+        cursor: onClick ? "pointer" : undefined,
+      }}
+      onClick={onClick}
       // Only finite animations fire this, so an `infinite` loop never reports itself
       // finished. Finiteness is not the same as being an entrance, though: the
       // hot-machine slump is finite too (§10.4) and is a steady state, so the caller

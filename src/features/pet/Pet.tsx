@@ -27,9 +27,19 @@ import { useInputIdleSeconds } from "./useInputIdle";
 import { useLegs } from "./useLegs";
 import { usePetVisibility } from "./usePetVisibility";
 import { usePrefersReducedMotion } from "./useReducedMotion";
+import { usePetHover } from "./usePetHover";
 import { useWander } from "./useWander";
 
 const pet = parsePetManifest(petJson);
+
+/** One-shot play animations the pet picks from at random while it rests. */
+const PLAY_ANIMATIONS = ["playLoop", "playSwat", "playTail"] as const;
+const PLAY_MIN_MS = 8_000;
+const PLAY_MAX_MS = 18_000;
+/** This many clicks inside the window, and a pat becomes a tickle. */
+const TICKLE_CLICKS = 3;
+const TICKLE_WINDOW_MS = 1_200;
+const HEART_MS = 1_100;
 
 // The rig's clamp below needs the pet's rendered box in CSS pixels, not its grid position:
 // 96 × 96 for the bundled sheet at `PET_SCALE` 0.5.
@@ -77,7 +87,10 @@ function resolveLegTarget(args: {
     // state, no latched mode, and nothing for this file to do.
     return args.cursorMode === "docked" ? HOME_POINT : args.locomotionTarget;
   }
-  // `aside` and `hidden` — the two exit presences. Neither reaches this tail as a *walk*: the call
+  // `aside` no longer leaves: the user is at the machine, so the pet gets out of the way by settling
+  // on the bottom edge where it is, and ⌃⌥H (the latch, `hidden`) is how it leaves altogether.
+  if (args.presence === "aside") return { x: args.previousTarget.x, y: HOME_POINT.y };
+  // `hidden` — the one exit presence. Neither reaches this tail as a *walk*: the call
   // site above owns every phase these two can be in — the exit point for `leaving`, for `arriving`'s
   // first frame and for the whole of `out`, the presence target only on `arriving`'s second frame,
   // and by then presence is neither of these two, since `hidden` and `aside` are exactly the values
@@ -135,6 +148,23 @@ export function Pet() {
   // A run that ends cleanly — thinking or acting straight back to idle, not to error — earns one
   // celebration. The flag is cleared by the celebration's own end (below), or by the next run.
   const [celebrating, setCelebrating] = useState(false);
+
+  // The user's click on the pet: `petted`, or `tickled` once the clicks come fast. `id` changes
+  // on every click, and it is the sprite's key, so a second pat restarts the animation instead of
+  // being swallowed by a class that has not changed.
+  const [reaction, setReaction] = useState<{ name: string; id: number } | null>(null);
+  const clicks = useRef<number[]>([]);
+  const [hearts, setHearts] = useState<number[]>([]);
+  const onPetClick = useCallback(() => {
+    const now = Date.now();
+    clicks.current = [...clicks.current.filter((t) => now - t < TICKLE_WINDOW_MS), now];
+    const name = clicks.current.length >= TICKLE_CLICKS ? "tickled" : "petted";
+    setReaction({ name, id: now });
+    setHearts((h) => [...h.slice(-5), now]);
+    window.setTimeout(() => setHearts((h) => h.filter((t) => t !== now)), HEART_MS);
+  }, []);
+
+  const [playing, setPlaying] = useState<string | null>(null);
   const previousActivity = useRef(activity);
   useEffect(() => {
     const before = previousActivity.current;
@@ -232,7 +262,18 @@ export function Pet() {
   // Only ever overrides `aside`: anything else the policy says once the user is back — a run
   // starting, a summon, the latch — outranks a pet rubbing its eyes.
   const waking = woke && policyPresence === "aside";
-  const presence: Presence = waking ? "halted" : policyPresence;
+
+  // The cursor over the pet: it stops where it is and looks at the user, and the window takes
+  // clicks there so the pet can be petted. Off while the agent drives the mouse or the prompt or a
+  // confirmation owns the window (see `usePetHover`).
+  const open = useAssistantStore((s) => s.open);
+  const running = useAssistantStore((s) => s.runStartedAt !== null);
+  const hovered = usePetHover(rigRef, cursorVisible && !open && !hasPending && !running);
+
+  // Both holds stand the pet still with the target it already had, which is `halted`'s meaning;
+  // only the two presences that move the pet on their own are overridden.
+  const held = (waking || hovered) && (policyPresence === "aside" || policyPresence === "roaming");
+  const presence: Presence = held ? "halted" : policyPresence;
 
   // §4.4's cancel rule, read off the same input object — `Presence` alone cannot answer it, since
   // `parked` is four different rows of §4's table and only two of them stop the pet where it
@@ -295,7 +336,7 @@ export function Pet() {
   // inputs and one answer, and **the latch itself is never written by the automatic behaviour** —
   // which is what keeps "get out of the way while I work" and "stay gone until I summon you" from
   // fighting each other.
-  const wantVisible = cursorVisible && presence !== "aside";
+  const wantVisible = cursorVisible;
 
   // The exit geometry, read from the origin above. `window.innerWidth` here is the same read
   // `useLegs` makes and is safe for the same reason (Task 4): it precedes the commit that writes
@@ -377,6 +418,37 @@ export function Pet() {
   // actually be armed from.
   origin.current = legs.origin;
 
+  // A pet the user reaches for stops, rather than finishing the flight it was on under the cursor.
+  useEffect(() => {
+    if (hovered && legs.travelling) legs.cancel();
+  }, [hovered, legs.travelling, legs.cancel]);
+
+  // Random play while the pet is resting: nothing to do, not flying, not napping, not being
+  // touched. Every PLAY_MIN_MS-PLAY_MAX_MS of rest it plays one of `PLAY_ANIMATIONS` once; the
+  // animation's own end clears it, which makes the pet restful again and draws the next delay.
+  const restful =
+    cursorVisible &&
+    !busy &&
+    tone !== "hot" &&
+    !legs.travelling &&
+    !asleep &&
+    !waking &&
+    !hovered &&
+    reaction === null &&
+    !celebrating;
+  useEffect(() => {
+    if (!restful) {
+      setPlaying(null);
+      return;
+    }
+    if (playing !== null) return;
+    const id = window.setTimeout(
+      () => setPlaying(PLAY_ANIMATIONS[Math.floor(Math.random() * PLAY_ANIMATIONS.length)]),
+      PLAY_MIN_MS + Math.random() * (PLAY_MAX_MS - PLAY_MIN_MS),
+    );
+    return () => window.clearTimeout(id);
+  }, [restful, playing]);
+
   const choice = resolvePetAnimation({
     activity,
     hasPending,
@@ -387,6 +459,9 @@ export function Pet() {
     celebrating,
     asleep,
     waking,
+    reaction: reaction?.name ?? null,
+    hovered,
+    playing,
     suppress: spent,
   });
 
@@ -602,10 +677,25 @@ export function Pet() {
             transitionDuration: `${legs.durationMs}ms`,
           } as React.CSSProperties}
         >
+          {hearts.map((id, i) => (
+            <span
+              key={id}
+              aria-hidden="true"
+              className="pet-heart"
+              style={{ left: `${35 + ((i * 17) % 30)}%` }}
+            >
+              ♥
+            </span>
+          ))}
+          {/* The art cannot turn a full circle at this size, so the loop-de-loop's rotation is CSS
+              on a wrapper (the sprite's own transform is the mirror). */}
+          <div className={choice.name === "playLoop" ? "pet-spin" : undefined}>
           <PetSprite
+            key={reaction?.id ?? "pet"}
             pet={pet}
             animation={sprite.name}
             flip={sprite.flip}
+            onClick={hovered ? onPetClick : undefined}
             // Report only a spent *one-shot*. `slump` is finite on both of its branches,
             // but the hot-machine branch is a steady state (§10.4), so reporting it would
             // set `spent` to "slump" while `choice.oneShot` stays false — and the clearing
@@ -613,10 +703,13 @@ export function Pet() {
             // stale suppress would hold while `activity === "error"` and swallow that error's
             // slump entrance. It clears through those guards, not by another one-shot playing.
             onAnimationEnd={() => {
-              if (choice.name === "celebrate") setCelebrating(false);
+              if (reaction && choice.name === reaction.name) setReaction(null);
+              else if (choice.name === playing) setPlaying(null);
+              else if (choice.name === "celebrate") setCelebrating(false);
               else if (choice.oneShot) setSpent(choice.name);
             }}
           />
+          </div>
         </div>
       ) : null}
       {/* The message's own surface, and the only reason this wrapper exists in `out` (spec §9): it
