@@ -10,7 +10,9 @@ use xcap::{
 
 use crate::control::{self, Action};
 
-const MAX_CAPTURE_WIDTH: u32 = 1440;
+// 1280 rather than 1440: about a fifth fewer image tokens per turn, so the model answers sooner.
+// Small targets are still reached through `zoom_screen`.
+const MAX_CAPTURE_WIDTH: u32 = 1280;
 const ZOOM_TARGET_WIDTH: u32 = 768;
 const DEFAULT_ZOOM_SPAN: f64 = 160.0;
 const CAPTURE_JPEG_QUALITY: u8 = 82;
@@ -259,16 +261,37 @@ fn draw_coordinate_overlay(img: &mut RgbImage, cursor: Option<&GridPoint>) {
 /// The raw primary-display grab. The overlay is never hidden for it: the window is content-protected
 /// (`setSharingType: None`, set in `lib.rs`, as roso does), so captures see straight through the pet
 /// and AI cursor. Hiding it instead made the whole overlay flicker, or vanish, on every screenshot.
+///
+/// The primary monitor is looked up once and kept: enumerating displays on every poll of
+/// `wait_screen_stable` was wasted work. A failed grab (display unplugged or rearranged) drops
+/// the cached monitor and retries once with a fresh lookup.
 fn grab_primary() -> Result<xcap::image::RgbaImage, String> {
-    let monitors = Monitor::all().map_err(|error| error.to_string())?;
-    let monitor = monitors
-        .into_iter()
-        .find(|monitor| monitor.is_primary().unwrap_or(false))
-        .ok_or_else(|| "no primary monitor found".to_string())?;
-    monitor.capture_image().map_err(|error| error.to_string())
+    static PRIMARY: std::sync::Mutex<Option<Monitor>> = std::sync::Mutex::new(None);
+
+    fn find_primary() -> Result<Monitor, String> {
+        Monitor::all()
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .find(|monitor| monitor.is_primary().unwrap_or(false))
+            .ok_or_else(|| "no primary monitor found".to_string())
+    }
+
+    let cached = PRIMARY.lock().ok().and_then(|guard| guard.clone());
+    if let Some(monitor) = cached {
+        if let Ok(image) = monitor.capture_image() {
+            return Ok(image);
+        }
+    }
+    let monitor = find_primary()?;
+    let image = monitor.capture_image().map_err(|error| error.to_string())?;
+    if let Ok(mut guard) = PRIMARY.lock() {
+        *guard = Some(monitor);
+    }
+    Ok(image)
 }
 
 fn capture_primary(image: xcap::image::RgbaImage, cursor: Option<&GridPoint>) -> Result<String, String> {
+    remember_thumbnail(thumbnail_of(&image));
     let image = DynamicImage::ImageRgba8(image);
     let image = if image.width() > MAX_CAPTURE_WIDTH {
         let height = ((f64::from(image.height()) * f64::from(MAX_CAPTURE_WIDTH))
@@ -478,30 +501,90 @@ const STABLE_DIFF_RATIO: f64 = 0.002;
 const STABILITY_POLL_MS: u64 = 70;
 const MAX_STABILITY_WAIT_MS: u64 = 6000;
 
-/// Grayscale thumbnail of the primary display, box-averaged so sub-pixel flicker and
-/// anti-aliasing noise do not count as change.
-fn primary_thumbnail() -> Result<(u32, u32, Vec<u8>), String> {
-    let monitors = Monitor::all().map_err(|error| error.to_string())?;
-    let monitor = monitors
-        .into_iter()
-        .find(|monitor| monitor.is_primary().unwrap_or(false))
-        .ok_or_else(|| "no primary monitor found".to_string())?;
-    let image = monitor.capture_image().map_err(|error| error.to_string())?;
+type Thumbnail = (u32, u32, Vec<u8>);
+
+/// Samples per thumbnail cell along each axis. Averaging a 4x4 grid of points per cell smooths
+/// sub-pixel flicker and anti-aliasing like a box filter, without touching every pixel of a
+/// Retina frame (a full resize cost tens of milliseconds per poll).
+const THUMB_SAMPLES: u32 = 4;
+
+/// Grayscale thumbnail of a captured frame, for change detection only.
+fn thumbnail_of(image: &xcap::image::RgbaImage) -> Thumbnail {
     let (w, h) = image.dimensions();
     if w == 0 || h == 0 {
-        return Ok((0, 0, Vec::new()));
+        return (0, 0, Vec::new());
     }
     let tw = w.min(STABILITY_THUMB_WIDTH);
     let th = ((f64::from(h) * f64::from(tw) / f64::from(w)).round() as u32).max(1);
-    let small = DynamicImage::ImageRgba8(image)
-        .resize_exact(tw, th, FilterType::Triangle)
-        .to_luma8();
-    Ok((tw, th, small.into_raw()))
+    let raw = image.as_raw();
+    let stride = w as usize * 4;
+    let mut out = Vec::with_capacity((tw * th) as usize);
+    for ty in 0..th {
+        let y_lo = u64::from(ty) * u64::from(h) / u64::from(th);
+        let y_hi = (u64::from(ty + 1) * u64::from(h) / u64::from(th)).max(y_lo + 1);
+        for tx in 0..tw {
+            let x_lo = u64::from(tx) * u64::from(w) / u64::from(tw);
+            let x_hi = (u64::from(tx + 1) * u64::from(w) / u64::from(tw)).max(x_lo + 1);
+            let mut sum = 0u32;
+            for sy in 0..THUMB_SAMPLES {
+                let y = (y_lo + (y_hi - y_lo) * u64::from(2 * sy + 1) / u64::from(2 * THUMB_SAMPLES)) as usize;
+                let row = y * stride;
+                for sx in 0..THUMB_SAMPLES {
+                    let x = (x_lo + (x_hi - x_lo) * u64::from(2 * sx + 1) / u64::from(2 * THUMB_SAMPLES)) as usize;
+                    let i = row + x * 4;
+                    // Rec. 601 luma in integer arithmetic.
+                    sum += (u32::from(raw[i]) * 77 + u32::from(raw[i + 1]) * 150 + u32::from(raw[i + 2]) * 29) >> 8;
+                }
+            }
+            out.push((sum / (THUMB_SAMPLES * THUMB_SAMPLES)) as u8);
+        }
+    }
+    (tw, th, out)
+}
+
+fn primary_thumbnail() -> Result<Thumbnail, String> {
+    Ok(thumbnail_of(&grab_primary()?))
+}
+
+/// Bumped by every command that acts on the computer, so a cached thumbnail is never mistaken
+/// for the screen after an action it predates.
+static ACTION_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn note_action() {
+    ACTION_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// How long the thumbnail of the last screenshot may stand in for a fresh grab.
+const THUMB_REUSE_MS: u128 = 500;
+
+/// The thumbnail of the latest screenshot, with when it was taken and the action generation.
+static LAST_THUMB: std::sync::Mutex<Option<(std::time::Instant, u64, Thumbnail)>> =
+    std::sync::Mutex::new(None);
+
+fn remember_thumbnail(thumb: Thumbnail) {
+    let generation = ACTION_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+    if let Ok(mut guard) = LAST_THUMB.lock() {
+        *guard = Some((std::time::Instant::now(), generation, thumb));
+    }
+}
+
+/// The current screen's thumbnail: the last screenshot's when it was taken just now with no
+/// action since (the agent checks for change right after its final screenshot), else a fresh grab.
+fn current_thumbnail() -> Result<Thumbnail, String> {
+    let generation = ACTION_GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+    if let Ok(guard) = LAST_THUMB.lock() {
+        if let Some((at, taken_gen, thumb)) = guard.as_ref() {
+            if *taken_gen == generation && at.elapsed().as_millis() <= THUMB_REUSE_MS {
+                return Ok(thumb.clone());
+            }
+        }
+    }
+    primary_thumbnail()
 }
 
 /// Fraction of thumbnail pixels that changed noticeably, as in roso's
 /// `compute_thumbnail_diff_ratio`. Mismatched sizes count as a full change.
-pub fn thumbnail_diff_ratio(before: &(u32, u32, Vec<u8>), after: &(u32, u32, Vec<u8>)) -> f64 {
+pub fn thumbnail_diff_ratio(before: &Thumbnail, after: &Thumbnail) -> f64 {
     if before.0 != after.0 || before.1 != after.1 {
         return 1.0;
     }
@@ -517,41 +600,73 @@ pub fn thumbnail_diff_ratio(before: &(u32, u32, Vec<u8>), after: &(u32, u32, Vec
     changed as f64 / before.2.len() as f64
 }
 
-/// Waits until two consecutive polls show a still screen, or `max_ms` passes. Ported from
+/// Waits until two consecutive polls show a still screen, or `budget_ms` passes. Ported from
 /// roso's `wait_until_screen_stable`: an action's effect is judged once the UI stops moving
 /// rather than after a fixed sleep, so fast UIs are not over-waited and slow ones are not
-/// screenshotted mid-animation. Returns whether the screen settled.
+/// screenshotted mid-animation. Returns whether the screen settled, and the last frame grabbed,
+/// so a screenshot taken right after need not grab the screen again.
+fn settle(budget_ms: u64) -> Result<(bool, xcap::image::RgbaImage), String> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget_ms);
+    let mut frame = grab_primary()?;
+    let mut previous = thumbnail_of(&frame);
+    let mut stable_streak = 0u8;
+    while std::time::Instant::now() < deadline {
+        if control::is_stopped() {
+            return Ok((false, frame));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(STABILITY_POLL_MS));
+        frame = grab_primary()?;
+        let current = thumbnail_of(&frame);
+        if thumbnail_diff_ratio(&previous, &current) < STABLE_DIFF_RATIO {
+            stable_streak += 1;
+            if stable_streak >= 2 {
+                return Ok((true, frame));
+            }
+        } else {
+            stable_streak = 0;
+        }
+        previous = current;
+    }
+    Ok((false, frame))
+}
+
 #[tauri::command]
 pub async fn wait_screen_stable(max_ms: Option<u64>) -> Result<bool, String> {
     let budget = max_ms.unwrap_or(1500).clamp(100, MAX_STABILITY_WAIT_MS);
+    tauri::async_runtime::spawn_blocking(move || settle(budget).map(|(settled, _)| settled))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledCapture {
+    pub settled: bool,
+    pub image_base64: String,
+    pub cursor: Option<GridPoint>,
+}
+
+/// `wait_screen_stable` followed by `capture_screen`, encoding the frame the stability check
+/// ended on instead of grabbing the screen once more.
+#[tauri::command]
+pub async fn settle_and_capture(max_ms: Option<u64>) -> Result<SettledCapture, String> {
+    let budget = max_ms.unwrap_or(1500).clamp(100, MAX_STABILITY_WAIT_MS);
     tauri::async_runtime::spawn_blocking(move || {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(budget);
-        let mut previous = primary_thumbnail()?;
-        let mut stable_streak = 0u8;
-        while std::time::Instant::now() < deadline {
-            if control::is_stopped() {
-                return Ok(false);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(STABILITY_POLL_MS));
-            let current = primary_thumbnail()?;
-            if thumbnail_diff_ratio(&previous, &current) < STABLE_DIFF_RATIO {
-                stable_streak += 1;
-                if stable_streak >= 2 {
-                    return Ok(true);
-                }
-            } else {
-                stable_streak = 0;
-            }
-            previous = current;
-        }
-        Ok(false)
+        let (settled, frame) = settle(budget)?;
+        let cursor = current_cursor_point();
+        let image_base64 = capture_primary(frame, cursor.as_ref())?;
+        Ok(SettledCapture {
+            settled,
+            image_base64,
+            cursor,
+        })
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 /// The thumbnail taken by `screen_baseline`, compared against by `screen_change`.
-static BASELINE: std::sync::Mutex<Option<(u32, u32, Vec<u8>)>> = std::sync::Mutex::new(None);
+static BASELINE: std::sync::Mutex<Option<Thumbnail>> = std::sync::Mutex::new(None);
 
 /// Remembers the current screen so `screen_change` can tell whether a batch of actions did
 /// anything visible. Kept in Rust so the thumbnail never crosses the IPC bridge.
@@ -570,7 +685,7 @@ pub async fn screen_baseline() -> Result<(), String> {
 #[tauri::command]
 pub async fn screen_change() -> Result<f64, String> {
     tauri::async_runtime::spawn_blocking(|| {
-        let after = primary_thumbnail()?;
+        let after = current_thumbnail()?;
         let guard = BASELINE.lock().map_err(|e| e.to_string())?;
         Ok(guard
             .as_ref()
@@ -602,6 +717,7 @@ pub async fn window_control(app: AppHandle, action: String) -> Result<String, St
             f64::from(area.size.height) / scale,
         )
     });
+    note_action();
     tauri::async_runtime::spawn_blocking(move || crate::ax::window_control(&action, work_area))
         .await
         .map_err(|error| error.to_string())?
@@ -627,9 +743,13 @@ pub async fn perform_action(app: AppHandle, action: Action) -> Result<(), String
     if let Some(window) = app.get_webview_window(crate::ASSISTANT_LABEL) {
         let _ = set_interactive_state(&window, false);
     }
+    note_action();
     tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(std::time::Duration::from_millis(15));
-        control::perform(action)
+        let result = control::perform(action);
+        // Bumped again once the action is done, so no screenshot taken while it ran counts as after it.
+        note_action();
+        result
     })
     .await
     .map_err(|error| error.to_string())?
@@ -729,6 +849,21 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_averages_cells_and_keeps_aspect() {
+        let mut img = xcap::image::RgbaImage::from_pixel(400, 200, xcap::image::Rgba([0, 0, 0, 255]));
+        for y in 0..200 {
+            for x in 200..400 {
+                img.put_pixel(x, y, xcap::image::Rgba([255, 255, 255, 255]));
+            }
+        }
+        let (w, h, px) = thumbnail_of(&img);
+        assert_eq!((w, h), (192, 96));
+        assert_eq!(px[0], 0);
+        assert!(px[191] >= 250);
+        assert_eq!(thumbnail_of(&xcap::image::RgbaImage::new(0, 0)), (0, 0, Vec::new()));
+    }
+
+    #[test]
     fn encodes_rgb_jpeg_to_base64() {
         let img = DynamicImage::new_rgb8(16, 16).to_rgb8();
         let mut buffer = Cursor::new(Vec::new());
@@ -760,5 +895,27 @@ mod tests {
         let mut tiny = DynamicImage::new_rgb8(8, 8).to_rgb8();
         draw_coordinate_overlay(&mut tiny, Some(&GridPoint { x: 1000.0, y: 1000.0 }));
         assert_eq!(tiny.get_pixel(7, 7).0, [255, 45, 45]);
+    }
+}
+
+#[cfg(test)]
+mod settle_probe {
+    use super::*;
+
+    #[test]
+    #[ignore = "timing probe; needs screen recording permission"]
+    fn probe_settle_timing() {
+        let raw = grab_primary().unwrap();
+        let t = std::time::Instant::now();
+        let _ = DynamicImage::ImageRgba8(raw.clone()).resize_exact(192, 108, FilterType::Triangle).to_luma8();
+        let old_ms = t.elapsed().as_millis();
+        let t = std::time::Instant::now();
+        let _ = thumbnail_of(&raw);
+        eprintln!("PROBE old thumb {old_ms}ms; new thumb {}ms", t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        let (settled, frame) = settle(1500).unwrap();
+        let settle_ms = t.elapsed().as_millis();
+        let _ = capture_primary(frame, None).unwrap();
+        eprintln!("PROBE settle {settle_ms}ms (settled={settled}); settle+capture {}ms", t.elapsed().as_millis());
     }
 }

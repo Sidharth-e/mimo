@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   gridPointSchema,
   screenCaptureSchema,
+  settledCaptureSchema,
+  type SettledCapture,
   systemStatsSchema,
   type GridPoint,
   type ScreenCapture,
@@ -68,6 +70,14 @@ export function performAction(action: OverlayAction): Promise<void> {
 /** Resolves once the screen has stopped changing (or `maxMs` passes); true if it settled. */
 export async function waitScreenStable(maxMs: number): Promise<boolean> {
   return z.boolean().parse(await invoke("wait_screen_stable", { maxMs }));
+}
+
+/**
+ * Waits for the screen to settle (or `maxMs` to pass), then screenshots the frame the wait
+ * ended on: one fewer screen grab than `waitScreenStable` followed by `captureScreen`.
+ */
+export async function settleAndCaptureScreen(maxMs: number): Promise<SettledCapture> {
+  return settledCaptureSchema.parse(await invoke("settle_and_capture", { maxMs }));
 }
 
 /** Remembers the current screen for `screenChange`. */

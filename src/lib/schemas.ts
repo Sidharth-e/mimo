@@ -20,6 +20,9 @@ export const screenCaptureSchema = z.object({
 });
 export type ScreenCapture = z.infer<typeof screenCaptureSchema>;
 
+export const settledCaptureSchema = screenCaptureSchema.extend({ settled: z.boolean() });
+export type SettledCapture = z.infer<typeof settledCaptureSchema>;
+
 export const ollamaToolCallSchema = z.object({
   function: z.object({
     name: z.string(),

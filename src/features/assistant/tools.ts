@@ -7,12 +7,12 @@ import {
   screenBaseline,
   screenChange,
   setInteractive,
+  settleAndCaptureScreen,
   uiSnapshot,
-  waitScreenStable,
   windowControl,
   type OverlayAction,
 } from "../../lib/tauri";
-import type { UiElement, UiSnapshot } from "../../lib/schemas";
+import type { ScreenCapture, UiElement, UiSnapshot } from "../../lib/schemas";
 import {
   elementId,
   findElements,
@@ -355,27 +355,34 @@ async function act(action: OverlayAction, opts: RunToolOptions): Promise<ToolOut
 
 async function settleAndCapture(opts: RunToolOptions, budgetMs: number, prefix = "ok"): Promise<ToolOutcome> {
   await delay(MIN_SETTLE_MS, opts.signal);
-  let settled = true;
+  if (opts.signal?.aborted) {
+    return { result: "stopped" };
+  }
+  let capture: ScreenCapture & { settled?: boolean };
   try {
-    settled = await waitScreenStable(budgetMs);
+    capture = await settleAndCaptureScreen(budgetMs);
   } catch {
     await delay(200, opts.signal);
+    if (opts.signal?.aborted) {
+      return { result: "stopped" };
+    }
+    try {
+      capture = await captureScreen();
+    } catch {
+      return { result: prefix === "ok" ? "action executed" : prefix };
+    }
   }
   if (opts.signal?.aborted) {
     return { result: "stopped" };
   }
-  try {
-    const capture = await captureScreen();
-    const cursor = capture.cursor
-      ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
-      : "mouse position unknown";
-    return {
-      result: `${prefix} (${cursor}${settled ? "" : "; screen was still changing, it may still be loading"})`,
-      images: [capture.imageBase64],
-    };
-  } catch {
-    return { result: prefix === "ok" ? "action executed" : prefix };
-  }
+  const settled = capture.settled ?? true;
+  const cursor = capture.cursor
+    ? `mouse at x=${Math.round(capture.cursor.x)}, y=${Math.round(capture.cursor.y)}`
+    : "mouse position unknown";
+  return {
+    result: `${prefix} (${cursor}${settled ? "" : "; screen was still changing, it may still be loading"})`,
+    images: [capture.imageBase64],
+  };
 }
 
 const tools: ToolDefinition[] = [

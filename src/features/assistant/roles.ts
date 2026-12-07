@@ -18,13 +18,13 @@ export type AgentRole = "actor" | "planner" | "judge" | "recovery" | "generator"
 
 export const ROLE_MODELS: Record<AgentRole, string> = {
   /** Sees the screen and calls tools every step: fast, vision + tool calling. */
-  actor: "minimax-m3.1-flash:cloud",
+  actor: "deepseek-v4.1-flash:1017-cloud",
   /** Breaks the goal into a checklist: strong reasoning. */
   planner: "kimi-k3.1-pro:cloud",
   /** Checks the screenshot when the actor claims the goal is done: vision, cheap. */
   judge: "gemma4:31b-cloud",
   /** Diagnoses a stuck run and rewrites the remaining plan: strong vision. */
-  recovery: "deepseek-v4.1-flash:cloud",
+  recovery: "deepseek-v4.1-flash:1017-cloud",
   /** Writes the user-facing final reply: good prose. */
   generator: "gemma4:31b-cloud",
 };
