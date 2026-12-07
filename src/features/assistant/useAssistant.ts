@@ -66,7 +66,7 @@ export function useAskAssistant() {
 
 export function useAssistantController() {
   const open = useAssistantStore((state) => state.open);
-  const hasPending = useAssistantStore((state) => state.pending !== null);
+  const hasPending = useAssistantStore((state) => state.pending !== null || state.question !== null);
   const setOpen = useAssistantStore((state) => state.setOpen);
   const talkTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 

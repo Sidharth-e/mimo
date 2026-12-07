@@ -30,6 +30,13 @@ export type PendingConfirmation = {
   resolve: (decision: ApprovalDecision) => void;
 };
 
+/** A question the agent asked mid-run (`ask_user`); `resolve(null)` means the user skipped it. */
+export type PendingQuestion = {
+  question: string;
+  options: string[];
+  resolve: (answer: string | null) => void;
+};
+
 export type AiCursorState = GridPoint & {
   /** True while the action lands (click, drag, type): drives the target-lock pulse and ripple. */
   clicking: boolean;
@@ -77,6 +84,7 @@ type AssistantState = {
   runStartedAt: number | null;
   history: ChatMessage[];
   pending: PendingConfirmation | null;
+  question: PendingQuestion | null;
   setOpen: (open: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
   toggleOpen: () => void;
@@ -101,6 +109,7 @@ type AssistantState = {
   stopComputerControl: () => void;
   setHistory: (history: ChatMessage[]) => void;
   setPending: (pending: PendingConfirmation | null) => void;
+  setQuestion: (question: PendingQuestion | null) => void;
   reset: () => void;
 };
 
@@ -124,6 +133,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
   runStartedAt: null,
   history: [],
   pending: null,
+  question: null,
   setOpen: (open) =>
     set((state) => ({
       open,
@@ -232,8 +242,10 @@ export const useAssistantStore = create<AssistantState>((set) => ({
       if (state.pending) {
         state.pending.resolve("deny");
       }
+      state.question?.resolve(null);
       return {
         pending: null,
+        question: null,
         open: false,
         settingsOpen: false,
         pointer: null,
@@ -248,6 +260,7 @@ export const useAssistantStore = create<AssistantState>((set) => ({
     }),
   setHistory: (history) => set({ history: history.slice(-MAX_HISTORY) }),
   setPending: (pending) => set({ pending }),
+  setQuestion: (question) => set({ question }),
   reset: () =>
     set((state) => ({
       bubble: null,

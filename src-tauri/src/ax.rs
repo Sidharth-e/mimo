@@ -61,7 +61,12 @@ pub struct UiSnapshot {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{read_window_text, snapshot, window_control};
+pub use mac::{frontmost_app_name, read_window_text, snapshot, window_control};
+
+#[cfg(not(target_os = "macos"))]
+pub fn frontmost_app_name() -> Option<String> {
+    None
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn snapshot() -> UiSnapshot {
@@ -509,6 +514,12 @@ mod mac {
         })?;
         unsafe { AXUIElementSetMessagingTimeout(app.ptr(), MESSAGING_TIMEOUT_S) };
         Some((app, pid))
+    }
+
+    /// The frontmost app other than mimo itself, by its Accessibility title (e.g. "Google Chrome").
+    pub fn frontmost_app_name() -> Option<String> {
+        let (app, _pid) = frontmost_app()?;
+        copy_attr(&app, "AXTitle").and_then(|t| string_of(t.ptr()))
     }
 
     fn focused_window(app: &Cf) -> Option<Cf> {

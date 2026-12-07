@@ -1,6 +1,7 @@
 import { Pet } from "../pet/Pet";
 import { AgentPanel } from "./AgentPanel";
 import { AiCursor } from "./AiCursor";
+import { AskUser } from "./AskUser";
 import { AssistantBar } from "./AssistantBar";
 import { ConfirmAction } from "./ConfirmAction";
 import { useAssistantController } from "./useAssistant";
@@ -17,6 +18,7 @@ export function Assistant() {
       <AiCursor />
       <AssistantBar />
       <ConfirmAction />
+      <AskUser />
     </>
   );
 }

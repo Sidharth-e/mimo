@@ -1,5 +1,6 @@
 mod assistant;
 mod ax;
+mod browser;
 mod control;
 mod credentials;
 mod idle;
@@ -103,6 +104,7 @@ pub fn run() {
             assistant::read_clipboard,
             assistant::read_window_text,
             assistant::save_text_file,
+            assistant::browser_tabs,
             assistant::set_interactive,
             assistant::set_hit_testing,
             credentials::ollama_api_key,

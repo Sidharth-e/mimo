@@ -723,6 +723,14 @@ pub async fn window_control(app: AppHandle, action: String) -> Result<String, St
         .map_err(|error| error.to_string())?
 }
 
+/// The frontmost browser's tabs; with `switch_to`, activates that tab (1-based) first.
+#[tauri::command]
+pub async fn browser_tabs(switch_to: Option<u32>) -> Result<crate::browser::BrowserInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::browser::browser_tabs(switch_to))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
 const MAX_WINDOW_TEXT_CHARS: usize = 40_000;
 
 #[tauri::command]

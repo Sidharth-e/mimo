@@ -30,6 +30,7 @@ import { useAssistantStore, type ChatMessage } from "./store";
 import {
   beginToolRun,
   runFacts,
+  runNotes,
   describeToolCall,
   isCallImportant,
   setRoundSnapshot,
@@ -86,6 +87,10 @@ For long text, code or non-ASCII text use paste_text. After cmd+c, use read_clip
 # Collecting and saving information
 - To gather text from a page or document (a list, a table, search results, an article), call read_page_text once: it returns the whole page, including what is scrolled out of view. Do not scroll and read screenshots to collect lists.
 - To save results to a file, call save_text_file with the complete content; do not open a text editor to type it. Mention the saved path in your final reply.
+- For a public page you only need to read, fetch_url is faster than opening it in the browser. For the page the user has open, browser_info gives its exact URL and the other tabs.
+- Record anything you collect or learn that you will need later with remember: your notes stay visible even after recovery resets earlier turns.
+- For arithmetic use calculate, and answer directly; only operate a calculator app if the user asks for the app.
+- If only the user can decide something, or the request is genuinely ambiguous, ask_user instead of guessing or giving up.
 
 # Handle obstacles yourself, without asking
 - Window small or partly off-screen: window_control maximize. Window minimized: window_control restore. Wrong app in front: open_app or window_control focus.
@@ -367,7 +372,9 @@ export function callSignature(
 
 function buildSystemMessage(environment = ""): ChatMessage {
   const planText = formatPlanForActor(useAssistantStore.getState().plan);
-  const parts = [SYSTEM_PROMPT, planText, environment].filter(Boolean);
+  const notes = runNotes();
+  const notesText = notes.length ? `# Your notes so far (from remember)\n${notes.map((n) => `- ${n}`).join("\n")}` : "";
+  const parts = [SYSTEM_PROMPT, planText, notesText, environment].filter(Boolean);
   return { role: "system", content: parts.join("\n\n") };
 }
 

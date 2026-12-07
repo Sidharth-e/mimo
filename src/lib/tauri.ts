@@ -122,6 +122,18 @@ export async function saveTextFile(name: string, content: string): Promise<strin
   return z.string().parse(await invoke("save_text_file", { name, content }));
 }
 
+const browserInfoSchema = z.object({
+  browser: z.string(),
+  active: z.number(),
+  tabs: z.array(z.object({ index: z.number(), title: z.string(), url: z.string() })),
+});
+export type BrowserInfo = z.infer<typeof browserInfoSchema>;
+
+/** The frontmost browser's tabs; with `switchTo` (1-based), activates that tab first. */
+export async function browserTabs(switchTo?: number): Promise<BrowserInfo> {
+  return browserInfoSchema.parse(await invoke("browser_tabs", { switchTo: switchTo ?? null }));
+}
+
 export function resumeActions(): Promise<void> {
   return invoke("resume_actions");
 }

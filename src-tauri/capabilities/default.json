@@ -15,6 +15,23 @@
       "allow": [
         {
           "url": "https://ollama.com/*"
+        },
+        {
+          "url": "https://*"
+        },
+        {
+          "url": "http://*"
+        }
+      ],
+      "deny": [
+        {
+          "url": "http://localhost*"
+        },
+        {
+          "url": "https://localhost*"
+        },
+        {
+          "url": "http://127.0.0.1*"
         }
       ]
     }
