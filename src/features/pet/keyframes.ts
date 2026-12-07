@@ -1,6 +1,7 @@
 import { frameOffset, type PetAnimation, type PetManifest } from "./manifest";
 
-export const PET_SCALE = 0.5;
+/** 192px cells at 0.75 draw each 96px-art pixel as 1.5 CSS px — 3 device px on Retina, so it stays crisp. */
+export const PET_SCALE = 0.75;
 export const ANIMATION_CLASS_PREFIX = "pet-anim-";
 
 export function animationClassName(name: string): string {

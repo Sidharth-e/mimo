@@ -179,10 +179,15 @@ export function legDurationMs(from: GridPoint, to: GridPoint, windowWidth: numbe
   return Math.min(MAX_LEG_MS, Math.max(MIN_LEG_MS, durationMs));
 }
 
-export function facingFor(from: GridPoint, to: GridPoint, previous: boolean): boolean {
+export function facingFor(
+  from: GridPoint,
+  to: GridPoint,
+  previous: boolean,
+  deadBand: number = TRAVEL_EPSILON,
+): boolean {
   const delta = to.x - from.x;
   // A jitter of a few grid units must not strobe the mirror; a genuine reversal still flips.
-  if (Math.abs(delta) <= TRAVEL_EPSILON) return previous;
+  if (Math.abs(delta) <= deadBand) return previous;
   return delta < 0;
 }
 

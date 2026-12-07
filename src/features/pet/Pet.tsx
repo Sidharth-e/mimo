@@ -33,16 +33,23 @@ import { useWander } from "./useWander";
 const pet = parsePetManifest(petJson);
 
 /** One-shot play animations the pet picks from at random while it rests. */
-const PLAY_ANIMATIONS = ["playLoop", "playSwat", "playTail"] as const;
+const PLAY_ANIMATIONS: readonly string[] = ["playLoop", "playSwat", "playTail", "playBall"];
+/** Share of roaming dwells that open with a play, and the pause before it (doubled at most). */
+const ROAM_PLAY_CHANCE = 0.6;
+const ROAM_PLAY_DELAY_MS = 350;
 const PLAY_MIN_MS = 8_000;
 const PLAY_MAX_MS = 18_000;
 /** This many clicks inside the window, and a pat becomes a tickle. */
 const TICKLE_CLICKS = 3;
 const TICKLE_WINDOW_MS = 1_200;
 const HEART_MS = 1_100;
+/** A follow step's longest duration: about two cursor polls, so steps chain without a gap. */
+const FOLLOW_MAX_LEG_MS = 90;
+/** ~2% of the window's width of sideways movement before a following pet turns around. */
+const FOLLOW_FACING_DEAD_BAND = 20;
 
 // The rig's clamp below needs the pet's rendered box in CSS pixels, not its grid position:
-// 96 × 96 for the bundled sheet at `PET_SCALE` 0.5.
+// 144 × 144 for the bundled sheet at `PET_SCALE` 0.75.
 const PET_WIDTH = pet.frameWidth * PET_SCALE;
 const PET_HEIGHT = pet.frameHeight * PET_SCALE;
 
@@ -165,6 +172,8 @@ export function Pet() {
   }, []);
 
   const [playing, setPlaying] = useState<string | null>(null);
+  const lastPlay = useRef<string | null>(null);
+  const playedThisRest = useRef(false);
   const previousActivity = useRef(activity);
   useEffect(() => {
     const before = previousActivity.current;
@@ -268,7 +277,12 @@ export function Pet() {
   // confirmation owns the window (see `usePetHover`).
   const open = useAssistantStore((s) => s.open);
   const running = useAssistantStore((s) => s.runStartedAt !== null);
-  const hovered = usePetHover(rigRef, cursorVisible && !open && !hasPending && !running);
+  // Docked only: following or pointing, the cursor sits on the pet by design, and a hover there
+  // would stop the very chase the user asked for.
+  const hovered = usePetHover(
+    rigRef,
+    cursorVisible && mode === "docked" && !open && !hasPending && !running,
+  );
 
   // Both holds stand the pet still with the target it already had, which is `halted`'s meaning;
   // only the two presences that move the pet on their own are overridden.
@@ -291,7 +305,7 @@ export function Pet() {
 
   // A napping pet draws no new targets. With no drawn target `resolveLegTarget` falls back to the
   // target already armed, so no leg starts and a leg in flight finishes first.
-  const wander = useWander(presence === "roaming" && !asleep, { halfWidthPx: PET_WIDTH / 2 });
+  const wander = useWander(presence === "roaming" && !asleep && playing === null, { halfWidthPx: PET_WIDTH / 2 });
 
   // §4.3's "the target it already had", kept beside the previous presence whose transition it is
   // the remember-half of. The mount value is the mount locomotion target, so a machine that is
@@ -411,7 +425,15 @@ export function Pet() {
 
   // Everything about *how* the pet gets there — the leg's duration, its facing, whether it is
   // still walking, and where it stopped if the leg was cancelled — is the hook's (spec §5).
-  const legs = useLegs(legTarget, { reducedMotion, measure });
+  // Following is a chase, re-targeted every cursor poll: short linear steps keep the pet on the
+  // cursor (see `useLegs`' `maxLegMs`), and a wider dead band stops small wiggles flipping it.
+  const following = mode === "following" && presence === "parked";
+  const legs = useLegs(legTarget, {
+    reducedMotion,
+    measure,
+    maxLegMs: following ? FOLLOW_MAX_LEG_MS : undefined,
+    facingDeadBand: following ? FOLLOW_FACING_DEAD_BAND : undefined,
+  });
 
   // The mirror (see the origin ref above): written on every render, from the hook's own value, so
   // the render after this one measures any run that begins there from the point that run will
@@ -424,8 +446,12 @@ export function Pet() {
   }, [hovered, legs.travelling, legs.cancel]);
 
   // Random play while the pet is resting: nothing to do, not flying, not napping, not being
-  // touched. Every PLAY_MIN_MS-PLAY_MAX_MS of rest it plays one of `PLAY_ANIMATIONS` once; the
-  // animation's own end clears it, which makes the pet restful again and draws the next delay.
+  // touched. Two cadences, because rest means two different things:
+  // - roaming, a rest is one of `useWander`'s 2-6s dwells between flights — shorter than any
+  //   fixed delay worth having, which is why play never used to show there. So a dwell *starts*
+  //   with a play, ROAM_PLAY_CHANCE of the time and at most once, and the wander waits for it.
+  // - resting at the bottom while the user works, a play every PLAY_MIN_MS-PLAY_MAX_MS.
+  // The animation's own end clears `playing`. The same play never runs twice in a row.
   const restful =
     cursorVisible &&
     !busy &&
@@ -436,18 +462,30 @@ export function Pet() {
     !hovered &&
     reaction === null &&
     !celebrating;
+  const roamingRest = presence === "roaming";
   useEffect(() => {
     if (!restful) {
+      playedThisRest.current = false;
       setPlaying(null);
       return;
     }
     if (playing !== null) return;
-    const id = window.setTimeout(
-      () => setPlaying(PLAY_ANIMATIONS[Math.floor(Math.random() * PLAY_ANIMATIONS.length)]),
-      PLAY_MIN_MS + Math.random() * (PLAY_MAX_MS - PLAY_MIN_MS),
-    );
+    let delay: number;
+    if (roamingRest) {
+      if (playedThisRest.current || Math.random() > ROAM_PLAY_CHANCE) return;
+      delay = ROAM_PLAY_DELAY_MS + Math.random() * ROAM_PLAY_DELAY_MS;
+    } else {
+      delay = PLAY_MIN_MS + Math.random() * (PLAY_MAX_MS - PLAY_MIN_MS);
+    }
+    const id = window.setTimeout(() => {
+      playedThisRest.current = true;
+      const choices = PLAY_ANIMATIONS.filter((name) => name !== lastPlay.current);
+      const next = choices[Math.floor(Math.random() * choices.length)];
+      lastPlay.current = next;
+      setPlaying(next);
+    }, delay);
     return () => window.clearTimeout(id);
-  }, [restful, playing]);
+  }, [restful, playing, roamingRest]);
 
   const choice = resolvePetAnimation({
     activity,
@@ -675,6 +713,9 @@ export function Pet() {
             // not a crawl and a cross-screen walk is not a sprint (spec §5.2-§5.3). The easing
             // stays `ease-out` above — a taste call for a human eye, not a number to guess at (§10).
             transitionDuration: `${legs.durationMs}ms`,
+            // Back-to-back `ease-out` steps decelerate at the end of every poll; linear steps
+            // chain into one smooth motion.
+            transitionTimingFunction: following ? "linear" : undefined,
           } as React.CSSProperties}
         >
           {hearts.map((id, i) => (
@@ -689,7 +730,11 @@ export function Pet() {
           ))}
           {/* The art cannot turn a full circle at this size, so the loop-de-loop's rotation is CSS
               on a wrapper (the sprite's own transform is the mirror). */}
-          <div className={choice.name === "playLoop" ? "pet-spin" : undefined}>
+          <div
+            className={
+              choice.name === "playLoop" ? (sprite.flip ? "pet-spin pet-spin-cw" : "pet-spin") : undefined
+            }
+          >
           <PetSprite
             key={reaction?.id ?? "pet"}
             pet={pet}

@@ -15,7 +15,7 @@ const TOGGLE_CURSOR_EVENT = "assistant://toggle-cursor";
 const STOP_EVENT = "assistant://stop";
 
 const TALK_TEST_DURATION_MS = 3000;
-const CURSOR_POLL_INTERVAL_MS = 60;
+const CURSOR_POLL_INTERVAL_MS = 40;
 
 export function useCursorPosition(enabled: boolean) {
   return useQuery({

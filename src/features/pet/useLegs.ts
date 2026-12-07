@@ -63,9 +63,20 @@ type Leg = {
  */
 export function useLegs(
   target: GridPoint,
-  opts: { reducedMotion: boolean; measure: () => GridPoint | null },
+  opts: {
+    reducedMotion: boolean;
+    measure: () => GridPoint | null;
+    /**
+     * Caps a leg's duration. Following the cursor re-targets the pet every poll, so a leg there is a
+     * step of a continuous chase, not a walk: at walking speed each step restarts behind the cursor
+     * and the pet trails it. Unset, legs run at `PET_SPEED_PX_PER_S`.
+     */
+    maxLegMs?: number;
+    /** Grid units of sideways travel that may not flip the mirror (`facingFor`'s dead band). */
+    facingDeadBand?: number;
+  },
 ): Legs {
-  const { reducedMotion, measure } = opts;
+  const { reducedMotion, measure, maxLegMs, facingDeadBand } = opts;
 
   const [leg, setLeg] = useState<Leg>(() => ({
     armedFor: target,
@@ -107,13 +118,14 @@ export function useLegs(
     // that is starting now has to measure from where it actually stands. This is the whole of
     // §4.4's re-anchor — the frozen point and the anchor are the same value.
     const from = frozen ?? leg.armedFor;
-    const ms = legDurationMs(from, target, windowWidth);
+    const walked = legDurationMs(from, target, windowWidth);
+    const ms = maxLegMs === undefined ? walked : Math.min(walked, maxLegMs);
     setLeg({
       armedFor: target,
       // §7.4: a reduced-motion user's pet never walks. It jumps — `durationMs` 0, `travelling`
       // false, no timer. `facesLeft` is still computed: the mirror is not motion.
       durationMs: reducedMotion ? 0 : ms,
-      facesLeft: facingFor(from, target, leg.facesLeft),
+      facesLeft: facingFor(from, target, leg.facesLeft, facingDeadBand),
       travelling: !reducedMotion,
       reduced: reducedMotion,
     });

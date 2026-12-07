@@ -32,12 +32,12 @@ describe("the spritesheet rule", () => {
     expect(css).toContain('url("/assets/pets/mimo/spritesheet.webp")');
   });
 
-  it("ships a 0.5 default scale token", () => {
-    expect(PET_SCALE).toBe(0.5);
+  it("ships a 0.75 default scale token", () => {
+    expect(PET_SCALE).toBe(0.75);
   });
 
   it("defines the scale token inside the rule, so it cannot collapse to zero width", () => {
-    expect(css).toContain("--pet-scale: 0.5");
+    expect(css).toContain("--pet-scale: 0.75");
   });
 });
 

@@ -121,7 +121,7 @@ describe("frameOffset", () => {
 
 describe("bundled pet", () => {
   it("declares its sheet's height, so the schema can check it", () => {
-    expect(parsePetManifest(bundledPet).rows).toBe(16);
+    expect(parsePetManifest(bundledPet).rows).toBe(17);
   });
 
   it("the bundled manifest stays inside its sheet's grid", () => {
@@ -141,7 +141,7 @@ describe("bundled pet", () => {
     const pet = parsePetManifest(bundledPet);
     const ladder = [
       "idle", "runLeft", "greet", "alert", "slump", "waiting", "working", "thinking",
-      "celebrate", "sleep", "wake", "petted", "tickled", "playLoop", "playSwat", "playTail",
+      "celebrate", "sleep", "wake", "petted", "tickled", "playLoop", "playSwat", "playTail", "playBall",
     ];
     for (const name of ladder) expect(animationAt(pet, name), name).not.toBeNull();
   });

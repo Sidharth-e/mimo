@@ -277,6 +277,16 @@
   to { transform: rotate(-360deg); }
 }
 
+/* A pet mirrored to face right tumbles forward the other way round. */
+.pet-spin-cw {
+  animation-name: pet-spin-cw;
+}
+
+@keyframes pet-spin-cw {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   * {
     transition: none !important;

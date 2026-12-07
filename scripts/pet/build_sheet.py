@@ -53,6 +53,9 @@ ANIMATIONS = {
     "playLoop": ("playLoop", [0, 1, 2, 3, 4, 5], 1100, 1),
     "playSwat": ("playSwat", [0, 1, 2, 3, 4, 5, 6], 1200, 1),
     "playTail": ("playTail", [0, 1, 2, 3, 4, 5], 1300, 1),
+    # Bopping a ball: base frame + ball (edit_image_pixen), animated pinned back to it. Two
+    # bounces per play, so it reads as a game rather than a twitch.
+    "playBall": ("playBall", [0, 1, 2, 3, 4, 5], 900, 2),
 }
 
 
