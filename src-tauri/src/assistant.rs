@@ -256,8 +256,9 @@ fn draw_coordinate_overlay(img: &mut RgbImage, cursor: Option<&GridPoint>) {
     }
 }
 
-/// The raw primary-display grab, and nothing else: this is the only part that has to run while
-/// the overlay is hidden. Resizing, grid drawing and JPEG encoding happen after it is shown again.
+/// The raw primary-display grab. The overlay is never hidden for it: the window is content-protected
+/// (`setSharingType: None`, set in `lib.rs`, as roso does), so captures see straight through the pet
+/// and AI cursor. Hiding it instead made the whole overlay flicker, or vanish, on every screenshot.
 fn grab_primary() -> Result<xcap::image::RgbaImage, String> {
     let monitors = Monitor::all().map_err(|error| error.to_string())?;
     let monitor = monitors
@@ -265,21 +266,6 @@ fn grab_primary() -> Result<xcap::image::RgbaImage, String> {
         .find(|monitor| monitor.is_primary().unwrap_or(false))
         .ok_or_else(|| "no primary monitor found".to_string())?;
     monitor.capture_image().map_err(|error| error.to_string())
-}
-
-/// Hides the overlay for the raw grab only. It used to stay hidden through the whole encode,
-/// which in a dev build measured ~2 s per screenshot: the pet vanished on every agent step.
-fn grab_primary_hidden(app: &AppHandle) -> Result<xcap::image::RgbaImage, String> {
-    let overlay = app.get_webview_window(crate::ASSISTANT_LABEL);
-    if let Some(window) = &overlay {
-        set_overlay_alpha(window, 0.0);
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let grabbed = grab_primary();
-    if let Some(window) = &overlay {
-        set_overlay_alpha(window, 1.0);
-    }
-    grabbed
 }
 
 fn capture_primary(image: xcap::image::RgbaImage, cursor: Option<&GridPoint>) -> Result<String, String> {
@@ -304,22 +290,6 @@ fn capture_primary(image: xcap::image::RgbaImage, cursor: Option<&GridPoint>) ->
     Ok(STANDARD.encode(buffer.into_inner()))
 }
 
-#[cfg(target_os = "macos")]
-fn set_overlay_alpha(window: &WebviewWindow, alpha: f64) {
-    use tauri_nspanel::ManagerExt;
-    let target = window.clone();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let _ = window.run_on_main_thread(move || {
-        if let Ok(panel) = target.app_handle().get_webview_panel(target.label()) {
-            panel.set_alpha_value(alpha);
-        }
-        let _ = tx.send(());
-    });
-    let _ = rx.recv_timeout(std::time::Duration::from_millis(80));
-}
-
-#[cfg(not(target_os = "macos"))]
-fn set_overlay_alpha(_window: &WebviewWindow, _alpha: f64) {}
 
 fn region_bounds(center: f64, span: f64) -> (f64, f64) {
     let s = if span.is_finite() {
@@ -468,10 +438,10 @@ fn capture_region_image(
 }
 
 #[tauri::command]
-pub async fn capture_screen(app: AppHandle) -> Result<ScreenCapture, String> {
+pub async fn capture_screen() -> Result<ScreenCapture, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let cursor = current_cursor_point();
-        let raw = grab_primary_hidden(&app)?;
+        let raw = grab_primary()?;
         let image_base64 = capture_primary(raw, cursor.as_ref())?;
         Ok(ScreenCapture {
             image_base64,
@@ -484,7 +454,6 @@ pub async fn capture_screen(app: AppHandle) -> Result<ScreenCapture, String> {
 
 #[tauri::command]
 pub async fn capture_region(
-    app: AppHandle,
     x: f64,
     y: f64,
     span: Option<f64>,
@@ -492,7 +461,7 @@ pub async fn capture_region(
     let span_val = span.unwrap_or(DEFAULT_ZOOM_SPAN);
     tauri::async_runtime::spawn_blocking(move || {
         let cursor = current_cursor_point();
-        let raw = grab_primary_hidden(&app)?;
+        let raw = grab_primary()?;
         let image_base64 = capture_region_image(raw, x, y, span_val, cursor.as_ref())?;
         Ok(ScreenCapture {
             image_base64,
