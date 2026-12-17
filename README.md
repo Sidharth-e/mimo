@@ -1,127 +1,212 @@
+<div align="center">
+
+<img src="docs/assets/mimo.gif" width="200" alt="mimo, a small pixel-art sea-spirit with wings and a fish tail, waving hello" />
+
 # mimo
 
-A cross-platform game overlay: a transparent, click-through, always-on-top window that
-shows live system stats over whatever is on screen.
+**A pixel-art desktop pet that can also use your computer for you.**
 
-Built on Tauri 2 + React.
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-24C8DB?logo=tauri&logoColor=white)](https://tauri.app)
+[![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-6-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Rust](https://img.shields.io/badge/Rust-2024-CE422B?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-lightgrey)](#platform-support)
+[![Status](https://img.shields.io/badge/status-experimental-orange)](#)
 
-## Keys
+[Features](#features) · [Shortcuts](#keyboard-shortcuts) · [Getting started](#getting-started) · [How it works](#how-the-agent-works) · [Layout](#project-layout)
+
+</div>
+
+---
+
+mimo is a small flying sea-spirit that lives in a transparent, click-through, always-on-top
+overlay. It wanders, naps when you're away, and plays when you pet it. Press `Alt+Space` and
+ask it to do something: it looks at the screen, plans the steps, and drives the mouse and
+keyboard with its own AI cursor. It asks for your approval before every action.
+
+> [!NOTE]
+> mimo is early and experimental. It is developed and tested mainly on macOS. It builds on
+> Windows, but some agent features (Accessibility tree, browser tabs) are macOS-only.
+
+## Meet mimo
+
+<div align="center">
+
+| <img src="docs/assets/pose-idle.gif" width="120" alt="idle" /> | <img src="docs/assets/pose-fly.gif" width="120" alt="flying" /> | <img src="docs/assets/pose-thinking.gif" width="120" alt="thinking" /> | <img src="docs/assets/pose-working.gif" width="120" alt="working on a laptop" /> |
+| :---: | :---: | :---: | :---: |
+| **Idle** | **Flying** | **Thinking** | **Working** |
+| <img src="docs/assets/pose-celebrate.gif" width="120" alt="celebrating" /> | <img src="docs/assets/pose-sleep.gif" width="120" alt="sleeping" /> | <img src="docs/assets/pose-petted.gif" width="120" alt="being petted" /> | <img src="docs/assets/pose-greet.gif" width="120" alt="waving" /> |
+| **Celebrate** | **Sleep** | **Petted** | **Greet** |
+
+</div>
+
+## Features
+
+- 🐾 **Desktop pet.** 17 hand-generated pixel-art animations (idle, fly, sleep, greet, play,
+  celebrate, thinking…). It notices when you go idle, wanders around, follows the mouse on
+  request, and respects *reduce motion*.
+- 🤖 **Computer-use agent.** Vision + tool calling over [Ollama Cloud](https://ollama.com). It can
+  look, zoom, point, click, drag, type, paste, scroll, press shortcuts, open apps and URLs,
+  read page or window text, fetch URLs, do math, and save text files.
+- 🧭 **Plan → act → verify loop.** A planner writes a checklist. An actor works through it, and a
+  judge checks the screenshot before the agent says it's done. A recovery step steps in when
+  the agent gets stuck.
+- 🛑 **You stay in control.** Every input action goes through an approval dialog. `Ctrl+Alt+S`
+  stops the agent at once.
+- 🪟 **Overlay that stays out of the way.** No Dock icon, no window chrome, click-through except
+  when a prompt or dialog is open, and visible over fullscreen apps.
+
+## Keyboard shortcuts
 
 | Shortcut | Action |
 | --- | --- |
-| `⌃⌥P` (`Ctrl+Alt+P`) | Fly to the mouse and point there (stays put) |
-| `⌃⌥F` (`Ctrl+Alt+F`) | Follow the mouse on/off |
-| `⌃⌥D` (`Ctrl+Alt+D`) | Go home, docked at the bottom edge |
-| `⌃⌥T` (`Ctrl+Alt+T`) | Talk test (bounces for 3 s) |
-| `⌃⌥H` (`Ctrl+Alt+H`) | Hide / show the cursor |
-| `⌥Space` (`Alt+Space`) | Wake up to talk / back to follow mode (`Esc` closes prompt) |
-| `⌃⌥S` (`Ctrl+Alt+S`) | Stop using the computer immediately |
+| `Alt+Space` (or `Ctrl+Alt+Space`) | Open the prompt / back to follow mode (`Esc` closes it) |
+| `Ctrl+Alt+S` | **Stop** all agent actions immediately |
+| `Ctrl+Alt+P` | Fly to the mouse and point there |
+| `Ctrl+Alt+F` | Toggle follow-the-mouse |
+| `Ctrl+Alt+D` | Go home (docked at the bottom edge) |
+| `Ctrl+Alt+H` | Hide / show the AI cursor |
+| `Ctrl+Alt+T` | Talk test (bounces for 3 s) |
 | `Ctrl+Shift+Q` | Quit |
 
-`Ctrl+Shift+Q` exists because the app runs as a macOS *accessory*: no Dock icon, no menu
-bar, and no window chrome, so there is no other way to close it. The overlay is
-click-through by default, so mouse input goes to the game underneath it.
+On macOS, `Ctrl` is `⌃` and `Alt` is `⌥`. mimo runs as an *accessory* app with no Dock icon
+and no menu bar, so `Ctrl+Shift+Q` is the way to quit it.
 
-## Agent harness
+## Getting started
 
-The assistant's loop follows roso's *plan → act → verify* design (`src/features/assistant/`):
+### Prerequisites
 
-- **Plans first.** Multi-step goals get a short checklist from a planner call. The checklist is
-  shown in the top-right agent panel and fed to the actor every turn. The actor ticks steps off
-  with `complete_step` once a screenshot proves them.
-- **Checks its work.** A final answer while plan steps are still unverified is sent back once,
-  with a fresh screenshot.
-- **Settles on screen stability, not sleeps.** After an action it waits until two consecutive
-  screen thumbnails match (`wait_screen_stable`), up to 1.2 s, or 3.5 s for app and URL launches.
-- **Catches loops.** It detects direct repeats and A-B oscillation. Scrolling, waiting and arrow
-  keys get a longer leash. It also refuses to reopen a URL it just opened.
-- **Tools:** look, zoom, move, click, drag, type, `paste_text` (fast, clipboard restored),
-  press keys, scroll, open app or URL, wait, `read_clipboard`, point, `complete_step`.
+- [Node.js](https://nodejs.org) 20+ and [pnpm](https://pnpm.io)
+- [Rust](https://rustup.rs) (stable) and the
+  [Tauri 2 system prerequisites](https://tauri.app/start/prerequisites/) for your OS
+- An [Ollama](https://ollama.com) account with an API key (cloud models)
 
-The AI cursor glides along the same eased bezier arc as the real mouse (`GlidePath` in
-`control.rs`, `glidePath` in `glide.ts`). It draws a comet trail, locks brackets onto the
-target, ripples on clicks, and carries a live status chip. While the agent works, the pet
-steps aside to a bottom corner and leaves the work to the cursor. It only crosses to the other
-corner if the cursor needs its spot. Messages have a close button: hover the toast and click ×.
-
-## Layout
-
-```
-src-tauri/
-  src/lib.rs       Window setup, click-through toggle, hotkey registration
-  src/overlay.rs   Per-platform "float above everything, fullscreen included"
-  src/stats.rs     Background stats sampler + the system_stats command
-  tauri.conf.json  The overlay window's declarative flags
-src/
-  App.tsx          The HUD
-  App.css          Design tokens and styles
-```
-
-Everything that is identical on both platforms (`transparent`, `decorations: false`,
-`alwaysOnTop`, `skipTaskbar`, `shadow: false`, `focus: false`) is declared in
-`tauri.conf.json`. `overlay.rs` holds only what each OS does differently.
-
-## Platform support
-
-| | Windows | macOS |
-| --- | --- | --- |
-| Over borderless / windowed games | Yes | Yes |
-| Over native fullscreen | Yes if borderless; no for exclusive fullscreen | Yes — fullscreen is a Space, and `FullScreenAuxiliary` handles it |
-| Over exclusive-fullscreen games | No — needs DLL injection (anti-cheat risk) | Mostly N/A |
-| FPS | Not implemented (see below) | Not available: no public API for another app's frame rate |
-| CPU / RAM / temperature | Yes | Yes |
-
-macOS needs `ActivationPolicy::Accessory` for this. Without it, a regular app's window is
-generally *not* composited over another app's fullscreen Space, whatever collection
-behaviour it sets.
-
-## Status
-
-Implemented: the overlay window, click-through + edit mode, the hotkeys, and a CPU / memory
-/ temperature HUD that polls `system_stats` once a second.
-
-Not implemented: **FPS.** On Windows this means a PresentMon sidecar, which is a
-substantial piece of work on its own and cannot be built or tested from macOS. On macOS
-there is no equivalent, so real FPS is Windows-only by necessity and should be gated behind
-`#[cfg(windows)]` on the Rust side. The HUD's `metrics` column is where a third row would go.
-
-## Notes
-
-- **Temperature is a heuristic.** sysinfo's sensor list mixes real die temperatures with
-  `tdev` deviation and `tcal` calibration readings, some of which are negative. `stats.rs`
-  filters to a plausible band and reports the hottest survivor. That reliably lands on a
-  die temperature, but it is not a calibrated reading. When nothing plausible is readable
-  the HUD shows `—` rather than a fabricated number.
-- **Pin the `windows` crate to Tauri's own version** (`cargo tree -i windows`, 0.62 as of
-  Tauri 2.12). Tauri re-exports `windows::Win32::Foundation::HWND`, so a mismatched version
-  produces two distinct `HWND` types and `overlay.rs` will not typecheck.
-- **No `backdrop-filter`.** A transparent Tauri webview has the desktop outside its own
-  compositing stack, so blurring the game behind the panel does not work. Legibility comes
-  from the panel's own opacity. For real frosted glass, `window-vibrancy` applies a native
-  `NSVisualEffectView` on macOS (already a transitive dependency of Tauri).
-- **Test over a real fullscreen app on each OS.** Behaviour varies by game engine and macOS
-  version.
-- If the overlay misbehaves when switching Spaces on recent macOS, `tauri-nspanel` converts
-  the window into a true non-activating `NSPanel` and is the most robust option. Its API
-  changes between versions, so check its README.
-
-## AI assistant
-
-`Alt+Space` opens a prompt. The assistant (Ollama cloud, vision + tool calling) can look at the
-screen, point at things with its own cursor, answer in a speech bubble, and, after you approve
-each action in a dialog, click, type, press shortcuts, scroll and open URLs or apps.
-
-Press `Alt+Space`; on first run the settings panel asks for your Ollama API key. The model is fixed
-(`qwen3-vl:235b`, set in `agent.ts`). The key is stored in a user-only (0600) file in the app config dir, not the OS keychain (which re-prompted for your password on every dev rebuild);
-the gear button reopens settings.
-
-macOS needs **Screen Recording** (screenshots) and **Accessibility** (input control) granted to
-the app. The overlay now covers the primary monitor and is click-through except while the prompt
-or an approval dialog is open.
-
-## Develop
+### Run
 
 ```sh
+git clone https://github.com/Sidharth-e/mimo.git
+cd mimo
 pnpm install
 pnpm tauri dev
 ```
+
+On first launch, press `Alt+Space`. The settings panel asks for your Ollama API key. mimo
+stores it in a user-only (`0600`) file in the app config directory, not in the OS keychain:
+unsigned dev builds get a new signature on every rebuild, so the keychain asked for your
+password on every launch. The gear button reopens settings.
+
+### macOS permissions
+
+Grant both to the app (or to your terminal while running `pnpm tauri dev`) in
+**System Settings → Privacy & Security**:
+
+- **Screen Recording**, so the agent can take screenshots
+- **Accessibility**, so the agent can control the mouse and keyboard and read UI elements
+
+### Build
+
+```sh
+pnpm tauri build
+```
+
+### Test
+
+```sh
+pnpm test        # Vitest unit tests (agent harness, pet state machine, hit testing…)
+```
+
+## How the agent works
+
+The loop lives in [`src/features/assistant/`](src/features/assistant). Each stage runs on a
+model suited to it (`ROLE_MODELS` in `roles.ts`):
+
+| Role | Job |
+| --- | --- |
+| **Planner** | Breaks the goal into a short checklist, shown in the agent panel |
+| **Actor** | Sees the screen every turn and calls tools. Ticks steps off with `complete_step` |
+| **Judge** | Checks a fresh screenshot when the actor claims the goal is done |
+| **Recovery** | Diagnoses a stuck run and rewrites the remaining plan |
+| **Generator** | Writes the final reply shown in the speech bubble |
+
+Other details:
+
+- **Waits for the screen to settle instead of sleeping.** After each action it waits until two
+  consecutive screen thumbnails match. The limit is 1.2 s, or 3.5 s after opening an app or URL.
+- **Catches loops.** It detects direct repeats and A-B oscillation, and won't reopen a URL it
+  just opened.
+- **Reads the UI without pixels.** On macOS it reads the Accessibility tree (`ax.rs`), so it
+  can click a control by its element instead of guessing coordinates from a screenshot.
+- **AI cursor.** Glides along the same eased bezier arc as the real mouse, with a comet trail,
+  target brackets, click ripples and a live status chip. While the agent works, the pet moves
+  aside to a corner.
+
+## Project layout
+
+```
+src/
+  features/assistant/   Agent loop, tools, roles, UI (prompt bar, agent panel, AI cursor, dialogs)
+  features/pet/         Pet sprite, animation state machine, locomotion, idle detection
+  features/hud/         System-stats HUD components (not currently mounted)
+  lib/                  Ollama API client, zod schemas, Tauri bindings, hit testing
+  assets/pets/mimo/     Generated spritesheet + manifest
+src-tauri/src/
+  lib.rs                Window setup, click-through, global shortcuts
+  overlay.rs            Per-platform "float above everything, fullscreen included"
+  assistant.rs          Screenshots and screen-stability checks
+  control.rs            Mouse/keyboard input (enigo) and glide paths
+  ax.rs                 macOS Accessibility tree reader
+  browser.rs            Frontmost browser tabs via AppleScript (fixed allow-list)
+  idle.rs               Seconds since last user input (no content read)
+  credentials.rs        API key storage
+  stats.rs              CPU / memory / temperature sampler
+scripts/pet/            Sprite-sheet builder and source frames
+```
+
+### Pet art
+
+The pet was generated with [PixelLab](https://pixellab.ai). `spritesheet.webp` and `pet.json`
+are build outputs. Edit `ANIMATIONS` in `scripts/pet/build_sheet.py` and run
+`python3 scripts/pet/build_sheet.py` (needs Pillow). The README art in `docs/assets/` comes
+from the same frames: `python3 scripts/pet/build_readme_art.py`. See
+[`src/assets/pets/mimo/README.md`](src/assets/pets/mimo/README.md).
+
+## Platform support
+
+| | macOS | Windows |
+| --- | --- | --- |
+| Overlay over windowed / borderless apps | ✅ | ✅ |
+| Overlay over native fullscreen | ✅ (`FullScreenAuxiliary`) | ✅ if borderless; ❌ exclusive fullscreen |
+| Pet, prompt, screenshots, input control | ✅ | ✅ |
+| Accessibility-tree element reading | ✅ | ❌ |
+| Browser tab info | ✅ | ❌ |
+
+## Developer notes
+
+<details>
+<summary>Platform quirks worth knowing before you change the overlay</summary>
+
+- **macOS needs `ActivationPolicy::Accessory`.** Without it, a regular app's window is generally
+  not composited over another app's fullscreen Space.
+- **Pin the `windows` crate to Tauri's version** (`cargo tree -i windows`; 0.62 for Tauri 2.12).
+  Tauri re-exports `HWND`, so a mismatched version produces two `HWND` types and `overlay.rs`
+  won't typecheck.
+- **No `backdrop-filter`.** A transparent webview can't blur what's behind its window. Use
+  `window-vibrancy` if you need real frosted glass.
+- If the overlay misbehaves when switching Spaces on recent macOS, consider `tauri-nspanel`,
+  which turns the window into a real non-activating `NSPanel`.
+
+</details>
+
+## Privacy
+
+Screenshots and your prompts go to Ollama Cloud for the model to read. mimo doesn't send them
+anywhere else. The idle detector reads only *how long ago* you last gave input, never keys or
+cursor positions. Your API key never leaves your machine except in requests to Ollama.
+
+---
+
+<div align="center">
+<img src="docs/assets/pose-sleep.gif" width="64" alt="mimo sleeping" />
+<br />
+<sub>Made with 🐚 and pixels by <a href="https://github.com/Sidharth-e">Sidharth E</a></sub>
+</div>
